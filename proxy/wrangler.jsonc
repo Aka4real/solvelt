@@ -1,0 +1,21 @@
+{
+  // SolVelt proxy: the only place CoinGecko / Jupiter / paid-RPC keys live.
+  // Secrets are set with `wrangler secret put` (or proxy/.dev.vars locally), never here.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "solvelt-proxy",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-11",
+
+  "kv_namespaces": [
+    {
+      "binding": "SOLVELT_KV",
+      // Placeholder: replace with the id from `wrangler kv namespace create SOLVELT_KV`
+      "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+    }
+  ],
+
+  "vars": {
+    "ANDROID_PACKAGE_NAME": "com.solvelt.app",
+    "DEFAULT_CLUSTER": "devnet"
+  }
+}

@@ -1,0 +1,13 @@
+# Secrets
+.env
+.dev.vars
+*.jks
+*.keystore
+local.properties
+
+# Dependencies
+node_modules/
+
+# Android build output
+android/.gradle/
+android/build/

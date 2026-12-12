@@ -1,0 +1,16 @@
+{
+  "guard-secrets": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/guard-secrets.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

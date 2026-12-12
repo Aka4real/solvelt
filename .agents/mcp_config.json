@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "coingecko-docs": {
+      "serverUrl": "https://docs.coingecko.com/mcp"
+    },
+    "coingecko-pro": {
+      "serverUrl": "https://mcp.pro-api.coingecko.com/mcp"
+    },
+    "solana-docs": {
+      "serverUrl": "https://mcp.solana.com/mcp"
+    }
+  }
+}

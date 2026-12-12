@@ -1,0 +1,41 @@
+package com.solvelt.app.core.cluster
+
+/**
+ * Placeholder for the SolVelt Cloudflare Worker RPC route (see proxy/). Mainnet traffic must
+ * go through the proxy so paid RPC keys never ship in the APK. Replace once the proxy is deployed.
+ */
+const val PROXY_RPC_URL = "https://solvelt-proxy.example.workers.dev/rpc"
+
+/** Strict per-cluster configuration. Never hardcode an RPC URL or USDC mint outside this enum. */
+enum class ClusterConfig(
+    val label: String,
+    val rpcUrl: String,
+    val usdcMint: String,
+    /** CAIP-2-style chain id passed to Seeker Connect at authorization time. */
+    val seekerChain: String,
+    /** Value of the `cluster` query parameter on explorer.solana.com, or null for mainnet. */
+    val explorerClusterParam: String?,
+) {
+    DEVNET(
+        label = "Devnet Sandbox",
+        rpcUrl = "https://api.devnet.solana.com",
+        usdcMint = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+        seekerChain = "solana:devnet",
+        explorerClusterParam = "devnet",
+    ),
+    MAINNET(
+        label = "Mainnet",
+        rpcUrl = PROXY_RPC_URL,
+        usdcMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        seekerChain = "solana:mainnet",
+        explorerClusterParam = null,
+    );
+
+    fun explorerTxUrl(signature: String): String =
+        "https://explorer.solana.com/tx/$signature" +
+            (explorerClusterParam?.let { "?cluster=$it" } ?: "")
+
+    companion object {
+        val DEFAULT = DEVNET
+    }
+}
