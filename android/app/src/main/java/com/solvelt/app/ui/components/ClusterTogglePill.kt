@@ -1,11 +1,14 @@
 package com.solvelt.app.ui.components
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
@@ -14,7 +17,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.ui.theme.SolVeltTheme
 import com.solvelt.app.ui.theme.semantic
 
 /**
@@ -65,6 +71,21 @@ fun ClusterTogglePill(
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
+        }
+    }
+}
+
+@Preview(name = "Light", showBackground = true)
+@Preview(name = "Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Composable
+private fun ClusterTogglePillPreview() {
+    SolVeltTheme {
+        Surface {
+            ClusterTogglePill(
+                selected = ClusterConfig.DEVNET,
+                onSelect = {},
+                modifier = Modifier.padding(16.dp),
+            )
         }
     }
 }

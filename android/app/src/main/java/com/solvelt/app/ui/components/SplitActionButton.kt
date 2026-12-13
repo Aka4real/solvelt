@@ -1,16 +1,20 @@
 package com.solvelt.app.ui.components
 
+import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SplitButtonDefaults
 import androidx.compose.material3.SplitButtonLayout
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,7 +30,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.solvelt.app.ui.theme.SolVeltTheme
 
 /**
  * Official Material 3 Expressive split button wrapping [SplitButtonLayout]: a primary action
@@ -109,5 +115,24 @@ private fun ChevronDown(modifier: Modifier = Modifier) {
             color = tint,
             style = Stroke(width = w * 0.1f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
+    }
+}
+
+@Preview(name = "Light", showBackground = true)
+@Preview(name = "Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Composable
+private fun SplitActionButtonPreview() {
+    SolVeltTheme {
+        Surface {
+            SplitActionButton(
+                label = "Connected · Ho5v…bjfU",
+                onClick = {},
+                modifier = Modifier.padding(16.dp),
+                menuContent = { dismiss ->
+                    DropdownMenuItem(text = { Text("Copy address") }, onClick = dismiss)
+                    DropdownMenuItem(text = { Text("Disconnect") }, onClick = dismiss)
+                },
+            )
+        }
     }
 }

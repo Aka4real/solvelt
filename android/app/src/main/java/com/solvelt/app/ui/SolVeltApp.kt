@@ -1,6 +1,7 @@
 package com.solvelt.app.ui
 
 import android.content.ClipData
+import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solvelt.app.TestTxState
@@ -59,16 +61,20 @@ import com.solvelt.app.core.ui.DataAttribution
 import com.solvelt.app.core.ui.DataProvider
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.ui.components.ClusterTogglePill
+import com.solvelt.app.ui.components.LensRugIcon
+import com.solvelt.app.ui.components.PulseIcon
 import com.solvelt.app.ui.components.SplitActionButton
+import com.solvelt.app.ui.components.TapSettleIcon
 import com.solvelt.app.ui.theme.SolVeltTextStyles
+import com.solvelt.app.ui.theme.SolVeltTheme
 import com.solvelt.app.ui.theme.semantic
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class Tab(val title: String, val glyph: String) {
-    TapSettle("TapSettle", "◎"),
-    LensRug("LensRug", "⌕"),
-    Pulse("Pulse", "∿"),
+private enum class Tab(val title: String) {
+    TapSettle("TapSettle"),
+    LensRug("LensRug"),
+    Pulse("Pulse"),
 }
 
 @Composable
@@ -106,7 +112,13 @@ fun SolVeltApp(
                     NavigationBarItem(
                         selected = index == selectedTab,
                         onClick = { selectedTab = index },
-                        icon = { Text(tab.glyph, style = MaterialTheme.typography.titleMedium) },
+                        icon = {
+                            when (tab) {
+                                Tab.TapSettle -> TapSettleIcon()
+                                Tab.LensRug -> LensRugIcon()
+                                Tab.Pulse -> PulseIcon()
+                            }
+                        },
                         label = { Text(tab.title) },
                     )
                 }
@@ -384,6 +396,48 @@ private fun PlaceholderTab(title: String, subtitle: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Preview(name = "Disconnected Light", showBackground = true)
+@Preview(name = "Disconnected Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Composable
+private fun SolVeltAppDisconnectedPreview() {
+    SolVeltTheme {
+        SolVeltApp(
+            wallet = WalletUiState.Disconnected,
+            cluster = ClusterConfig.DEVNET,
+            testTx = TestTxState.Idle,
+            onSelectCluster = {},
+            onConnect = {},
+            onDisconnect = {},
+            onDismissError = {},
+            onTestSignAndBroadcast = {},
+        )
+    }
+}
+
+@Preview(name = "Connected Success Light", showBackground = true)
+@Preview(name = "Connected Success Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Composable
+private fun SolVeltAppConnectedPreview() {
+    SolVeltTheme {
+        SolVeltApp(
+            wallet = WalletUiState.Connected(
+                pubkey = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+                authToken = "preview-token",
+            ),
+            cluster = ClusterConfig.DEVNET,
+            testTx = TestTxState.Success(
+                signature = "5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW",
+                explorerUrl = "https://explorer.solana.com/tx/5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW?cluster=devnet",
+            ),
+            onSelectCluster = {},
+            onConnect = {},
+            onDisconnect = {},
+            onDismissError = {},
+            onTestSignAndBroadcast = {},
         )
     }
 }

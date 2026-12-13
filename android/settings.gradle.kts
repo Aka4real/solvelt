@@ -8,9 +8,10 @@ pluginManagement {
             }
         }
         // Mirror of Maven Central (Google-hosted). Listed first because repo.maven.apache.org
-        // may rate-limit (HTTP 429) shared CI/VM IPs. Plugins resolve via the mirror, then the Gradle plugin portal.
+        // may rate-limit (HTTP 429) shared CI/VM IPs. Keep Central last as fallback for unmirrored plugins.
         maven("https://maven-central.storage-download.googleapis.com/maven2")
         gradlePluginPortal()
+        mavenCentral()
     }
 }
 plugins {
