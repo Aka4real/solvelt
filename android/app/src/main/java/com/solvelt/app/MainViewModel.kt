@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
+import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.solana.SolanaRpc
 import com.solvelt.app.core.solana.TransferTx
@@ -72,9 +73,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val unsigned = TransferTx.buildSelfTransfer(pubkey, TEST_LAMPORTS, blockhash)
 
                 _testTx.value = TestTxState.Working("Waiting for wallet signature…")
-                val signed = wallet.signTransaction(host, unsigned).getOrElse {
-                    // The wallet manager already surfaced the reason; a cancel simply returns to idle.
-                    _testTx.value = TestTxState.Idle
+                val signed = wallet.signTransaction(host, unsigned).getOrElse { err ->
+                    val code = (err as? SeekerConnectException)?.code?.name
+                    if (walletState.value !is WalletUiState.Error && code != "CANCELLED") {
+                        _testTx.value = TestTxState.Failure(err.message ?: "Signing failed")
+                    } else {
+                        _testTx.value = TestTxState.Idle
+                    }
                     return@launch
                 }
 
@@ -82,6 +87,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val signature = rpc.sendTransaction(signed)
                 _testTx.value = TestTxState.Success(signature, current.explorerTxUrl(signature))
             } catch (e: CancellationException) {
+                _testTx.value = TestTxState.Idle
                 throw e
             } catch (e: Exception) {
                 _testTx.value = TestTxState.Failure(e.message ?: "Test transfer failed")

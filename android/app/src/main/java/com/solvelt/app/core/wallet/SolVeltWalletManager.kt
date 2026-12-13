@@ -4,7 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.util.Log
 import androidx.activity.ComponentActivity
-import com.solvelt.app.core.cluster.ClusterConfig
+import androidx.core.content.edit
 import com.solanamobile.seekerconnect.DappIdentity
 import com.solanamobile.seekerconnect.SeekerConnect
 import com.solanamobile.seekerconnect.SeekerConnectConfig
@@ -12,6 +12,7 @@ import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solanamobile.seekerconnect.android.MwaSeekerLink
 import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
+import com.solvelt.app.core.cluster.ClusterConfig
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -27,6 +28,9 @@ import kotlinx.coroutines.sync.withLock
 sealed interface WalletUiState {
     data object Disconnected : WalletUiState
 
+    /** Interactive wallet authorization is in flight. */
+    data object Connecting : WalletUiState
+
     data class Connected(val pubkey: String, val authToken: String) : WalletUiState
 
     /** A wallet signing request is in flight. [pubkey] is kept so the UI can still show the account. */
@@ -39,10 +43,8 @@ sealed interface WalletUiState {
 /**
  * Single wallet entry point for SolVelt. Wraps Seeker Connect (MWA under the hood).
  *
- * - One Seeker Connect client per [ClusterConfig]; the chain is fixed at client construction, so a
- *   cluster switch drops the local session and builds a fresh client (the user reconnects).
- * - The selected cluster is persisted so a cached session is only ever restored on the cluster it
- *   was authorized for.
+ * - One Seeker Connect client and one isolated authorization cache per [ClusterConfig], so a
+ *   Devnet authorization can never be replayed on Mainnet (or vice versa).
  * - Signing uses `signTransactions` only. The app broadcasts the signed bytes itself, so it always
  *   holds the signature before submission and never faces `signAndSendTransactions` session-closed
  *   duplicate-payment ambiguity.
@@ -64,24 +66,35 @@ class SolVeltWalletManager(
     private var client: SeekerConnect<ComponentActivity> = newClient(_cluster.value)
     private var observer: Job? = null
 
-    /** Serializes cluster switches and signing so only one wallet interaction runs at a time. */
+    /** Serializes restore, connect, cluster switches, and signing so only one wallet op runs at once. */
     private val gate = Mutex()
 
     init {
         observe(client)
-        // Automatic cached session restore: never launches the wallet.
-        scope.launch { restoreSafely(client) }
+        // Automatic cached session restore: serialized under gate and never launches the wallet.
+        scope.launch {
+            gate.withLock {
+                restoreSafely(client, _cluster.value)
+            }
+        }
     }
 
     /** Authorizes with the wallet (or reuses the cached session). Launch from the activity's lifecycleScope. */
     suspend fun connect(activity: ComponentActivity): Result<Unit> = gate.withLock {
+        _state.value = WalletUiState.Connecting
         try {
             client.connect(activity)
+            restoreConnected()
             Result.success(Unit)
         } catch (e: CancellationException) {
+            restoreConnected()
             throw e
         } catch (e: SeekerConnectException) {
             handleFailure(e, "connect")
+            Result.failure(e)
+        } catch (e: Exception) {
+            Log.w(TAG, "connect failed", e)
+            _state.value = WalletUiState.Error(e.message ?: "Wallet connection failed", currentPubkey())
             Result.failure(e)
         }
     }
@@ -104,8 +117,14 @@ class SolVeltWalletManager(
      */
     suspend fun selectCluster(target: ClusterConfig) = gate.withLock {
         if (target == _cluster.value) return@withLock
-        runCatching { client.disconnect() }.onFailure { Log.w(TAG, "disconnect on switch failed", it) }
-        prefs.edit().putString(KEY_CLUSTER, target.name).apply()
+        try {
+            client.disconnect()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "disconnect on switch failed", e)
+        }
+        prefs.edit { putString(KEY_CLUSTER, target.name) }
         _cluster.value = target
         _state.value = WalletUiState.Disconnected
         client = newClient(target)
@@ -131,11 +150,11 @@ class SolVeltWalletManager(
                 restoreConnected()
                 throw e
             } catch (e: SeekerConnectException) {
-                handleFailure(e, "signTransactions", pubkey)
+                handleFailure(e, "signTransactions")
                 Result.failure(e)
             } catch (e: Exception) {
                 Log.w(TAG, "signTransactions failed", e)
-                _state.value = WalletUiState.Error(e.message ?: "Signing failed", pubkey)
+                _state.value = WalletUiState.Error(e.message ?: "Signing failed", currentPubkey())
                 Result.failure(e)
             }
         }
@@ -152,7 +171,7 @@ class SolVeltWalletManager(
             chain = cluster.seekerChain,
         ),
         MwaSeekerLink(application),
-        SharedPreferencesAuthorizationCache(application),
+        SharedPreferencesAuthorizationCache(application, "solvelt_auth_${cluster.name}"),
         dialogs,
     )
 
@@ -162,13 +181,16 @@ class SolVeltWalletManager(
             .onEach { authorization ->
                 val account = authorization?.accounts?.firstOrNull()
                 _state.value = when {
+                    _state.value is WalletUiState.Connecting || _state.value is WalletUiState.Signing -> _state.value
                     authorization == null || account == null -> WalletUiState.Disconnected
-                    _state.value is WalletUiState.Signing -> _state.value // keep Signing until the call settles
                     else -> WalletUiState.Connected(account.address, authorization.authToken)
                 }
             }
             .launchIn(scope)
     }
+
+    private fun currentPubkey(): String? =
+        client.authorization.value?.accounts?.firstOrNull()?.address
 
     private fun restoreConnected() {
         val authorization = client.authorization.value
@@ -181,9 +203,14 @@ class SolVeltWalletManager(
             }
     }
 
-    private suspend fun restoreSafely(target: SeekerConnect<ComponentActivity>) {
+    private suspend fun restoreSafely(target: SeekerConnect<ComponentActivity>, expectedCluster: ClusterConfig) {
         try {
-            target.restore()
+            val restored = target.restore()
+            if (restored != null && restored.chain != expectedCluster.seekerChain) {
+                Log.w(TAG, "Discarding cached session for chain ${restored.chain} (expected ${expectedCluster.seekerChain})")
+                target.disconnect()
+                _state.value = WalletUiState.Disconnected
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -191,7 +218,7 @@ class SolVeltWalletManager(
         }
     }
 
-    private fun handleFailure(e: SeekerConnectException, op: String, pubkey: String? = null) {
+    private fun handleFailure(e: SeekerConnectException, op: String) {
         val code = e.code.name
         Log.w(TAG, "$op failed: $code")
         if (code == "CANCELLED") {
@@ -199,7 +226,8 @@ class SolVeltWalletManager(
             restoreConnected()
             return
         }
-        _state.value = WalletUiState.Error(describe(code), pubkey)
+        // Read live authorization so wiped sessions (e.g. AUTHORIZATION_DECLINED) clear the pubkey.
+        _state.value = WalletUiState.Error(describe(code), currentPubkey())
     }
 
     private fun describe(code: String) = when (code) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse hook: blocks CoinGecko / Jupiter secrets from being written into android/.
+// PreToolUse hook: blocks CoinGecko / Jupiter / paid-RPC secrets from being written into android/.
 // Reads the hook payload (JSON) on stdin, writes a decision (JSON) on stdout.
 // Exit code is always 0; blocking is done via {"decision": "deny"}.
 import path from "node:path";
@@ -11,11 +11,15 @@ const SECRET_PATTERNS = [
   { name: "CoinGecko API key (CG-...)", re: /\bCG-[A-Za-z0-9_-]{16,}/ },
   { name: "x-cg-pro-api-key header", re: /x-cg-pro-api-key/i },
   { name: "x-cg-demo-api-key header", re: /x-cg-demo-api-key/i },
-  { name: "JUPITER_API_KEY", re: /JUPITER_API_KEY/ },
+  { name: "JUPITER_API_KEY", re: /JUPITER_API_KEY/i },
+  { name: "x-api-key header", re: /x-api-key/i },
+  { name: "RPC query api_key", re: /[?&]api[-_]?key=[A-Za-z0-9_-]{8,}/i },
 ];
 
-// Argument names that hold a file path in write-style tools.
+// Argument names that hold a file path in file tools.
 const PATH_KEYS = ["TargetFile", "AbsolutePath", "FilePath", "Path", "path", "file_path"];
+// Only inspect newly written content fields so removing a secret or reading a file is never blocked.
+const WRITE_CONTENT_KEYS = ["CodeContent", "ReplacementContent", "content", "new_string"];
 // Argument names that hold a working directory / shell command.
 const CWD_KEYS = ["Cwd", "cwd"];
 const COMMAND_KEYS = ["CommandLine", "command"];
@@ -28,10 +32,18 @@ function deny(reason) {
   process.stdout.write(JSON.stringify({ decision: "deny", reason }));
 }
 
-function strings(value, out = []) {
-  if (typeof value === "string") out.push(value);
-  else if (Array.isArray(value)) value.forEach((v) => strings(v, out));
-  else if (value && typeof value === "object") Object.values(value).forEach((v) => strings(v, out));
+function extractWriteStrings(args) {
+  const out = [];
+  for (const k of WRITE_CONTENT_KEYS) {
+    if (typeof args[k] === "string") out.push(args[k]);
+  }
+  if (Array.isArray(args.ReplacementChunks)) {
+    for (const chunk of args.ReplacementChunks) {
+      if (chunk && typeof chunk.ReplacementContent === "string") {
+        out.push(chunk.ReplacementContent);
+      }
+    }
+  }
   return out;
 }
 
@@ -70,18 +82,18 @@ try {
   let payload = "";
 
   if (targetPath) {
-    // File-writing/editing tool: block only when the target is inside android/.
+    // File tool: only check newly written content fields (read-only tools & deletions pass).
     touchesAndroid = isInAndroid(targetPath, base);
-    payload = strings(args).join("\n");
+    payload = extractWriteStrings(args).join("\n");
   } else if (command !== undefined) {
-    // Shell command: block when it runs in android/ or mentions an android/ path.
+    // Shell command: block when Cwd is in android/ or command references android/ (including cd android && ...).
     const cmdCwd = cwd ? path.resolve(base, cwd) : base;
     touchesAndroid =
-      isInAndroid(cmdCwd, base) || /(^|[\s"'=:/])(\.\/)?android\//.test(command) || /\bandroid\s*$/.test(command);
+      isInAndroid(cmdCwd, base) || /(^|[\s"'=:/;(&|])(\.\/)?android(\/|\b)/.test(command);
     payload = command;
   }
 
-  if (touchesAndroid) {
+  if (touchesAndroid && payload.length > 0) {
     const hit = findSecret(payload);
     if (hit) {
       deny(

@@ -17,12 +17,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.NavigationBar
@@ -55,7 +60,6 @@ import com.solvelt.app.core.ui.DataProvider
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.ui.components.ClusterTogglePill
 import com.solvelt.app.ui.components.SplitActionButton
-import com.solvelt.app.ui.theme.SolVeltMotion
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.semantic
 import kotlinx.coroutines.delay
@@ -81,6 +85,7 @@ fun SolVeltApp(
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = Tab.entries
+    val motion = MaterialTheme.motionScheme
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -90,6 +95,7 @@ fun SolVeltApp(
                 selected = cluster,
                 onSelect = onSelectCluster,
                 modifier = Modifier
+                    .statusBarsPadding()
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             )
@@ -126,10 +132,10 @@ fun SolVeltApp(
                 targetState = selectedTab,
                 transitionSpec = {
                     val direction = if (targetState > initialState) 1 else -1
-                    (fadeIn(SolVeltMotion.effects()) +
-                        slideInHorizontally(SolVeltMotion.spatial()) { it / 8 * direction }) togetherWith
-                        (fadeOut(SolVeltMotion.effects()) +
-                            slideOutHorizontally(SolVeltMotion.spatial()) { -it / 8 * direction })
+                    (fadeIn(motion.fastEffectsSpec()) +
+                        slideInHorizontally(motion.defaultSpatialSpec()) { it / 8 * direction }) togetherWith
+                        (fadeOut(motion.fastEffectsSpec()) +
+                            slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 8 * direction })
                 },
                 label = "tabContent",
             ) { tabIndex ->
@@ -154,6 +160,7 @@ fun SolVeltApp(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun WalletCard(
     wallet: WalletUiState,
@@ -161,17 +168,18 @@ private fun WalletCard(
     onDisconnect: () -> Unit,
     onDismissError: () -> Unit,
 ) {
+    val motion = MaterialTheme.motionScheme
     val pubkey = when (wallet) {
         is WalletUiState.Connected -> wallet.pubkey
         is WalletUiState.Signing -> wallet.pubkey
         is WalletUiState.Error -> wallet.pubkey
-        WalletUiState.Disconnected -> null
+        WalletUiState.Disconnected, WalletUiState.Connecting -> null
     }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(SolVeltMotion.spatial()),
+            .animateContentSize(motion.defaultSpatialSpec()),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(
@@ -184,13 +192,16 @@ private fun WalletCard(
             AnimatedContent(
                 targetState = pubkey,
                 transitionSpec = {
-                    (fadeIn(SolVeltMotion.effects()) + scaleIn(SolVeltMotion.spatial(), initialScale = 0.92f)) togetherWith
-                        (fadeOut(SolVeltMotion.effects()) + scaleOut(SolVeltMotion.effects(), targetScale = 0.92f))
+                    (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f)) togetherWith
+                        (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastEffectsSpec(), targetScale = 0.92f))
                 },
                 label = "walletAction",
             ) { key ->
                 if (key == null) {
-                    SeekerConnectButton(onClick = onConnect)
+                    SeekerConnectButton(
+                        onClick = onConnect,
+                        enabled = wallet !is WalletUiState.Connecting,
+                    )
                 } else {
                     ConnectedActions(
                         pubkey = key,
@@ -201,8 +212,20 @@ private fun WalletCard(
             }
 
             when (wallet) {
-                is WalletUiState.Signing ->
+                WalletUiState.Connecting -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LoadingIndicator(modifier = Modifier.size(28.dp))
+                    Text("Connecting wallet…", style = MaterialTheme.typography.bodySmall)
+                }
+                is WalletUiState.Signing -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LoadingIndicator(modifier = Modifier.size(24.dp))
                     Text("Waiting for wallet…", style = MaterialTheme.typography.bodySmall)
+                }
                 is WalletUiState.Error -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = wallet.message,
@@ -265,6 +288,7 @@ private fun ConnectedActions(
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun DevnetTestCard(
     cluster: ClusterConfig,
@@ -280,7 +304,7 @@ private fun DevnetTestCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(SolVeltMotion.spatial()),
+            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(
@@ -295,7 +319,13 @@ private fun DevnetTestCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(onClick = onRun, enabled = canRun) { Text("Test Devnet Sign & Broadcast") }
+            Button(
+                onClick = onRun,
+                shapes = ButtonDefaults.shapes(),
+                enabled = canRun,
+            ) {
+                Text("Test Devnet Sign & Broadcast")
+            }
             if (cluster != ClusterConfig.DEVNET) {
                 Text(
                     "Switch to Devnet Sandbox to run this test.",
@@ -306,7 +336,13 @@ private fun DevnetTestCard(
 
             when (testTx) {
                 TestTxState.Idle -> Unit
-                is TestTxState.Working -> Text(testTx.step, style = MaterialTheme.typography.bodySmall)
+                is TestTxState.Working -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LoadingIndicator(modifier = Modifier.size(24.dp))
+                    Text(testTx.step, style = MaterialTheme.typography.bodySmall)
+                }
                 is TestTxState.Failure -> Text(
                     testTx.message,
                     color = MaterialTheme.colorScheme.error,
@@ -342,7 +378,7 @@ private fun PlaceholderTab(title: String, subtitle: String) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.headlineMedium)
+        Text(title, style = MaterialTheme.typography.headlineMediumEmphasized)
         Text(
             subtitle,
             style = MaterialTheme.typography.bodyMedium,

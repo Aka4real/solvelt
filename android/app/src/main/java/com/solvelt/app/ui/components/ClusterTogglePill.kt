@@ -1,37 +1,25 @@
 package com.solvelt.app.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import com.solvelt.app.core.cluster.ClusterConfig
-import com.solvelt.app.ui.theme.SolVeltMotion
 import com.solvelt.app.ui.theme.semantic
 
 /**
- * Pill-shaped segmented toggle between clusters. The selected indicator slides on a spring and
- * changes color per cluster (amber "sandbox" for Devnet, brand violet for Mainnet).
+ * Connected Material 3 Expressive button group toggling between clusters, with morphing shapes
+ * and distinct semantic coloring (amber "sandbox" for Devnet, brand violet for Mainnet).
  */
 @Composable
 fun ClusterTogglePill(
@@ -43,65 +31,39 @@ fun ClusterTogglePill(
     val colors = MaterialTheme.colorScheme
     val semantic = MaterialTheme.semantic
 
-    BoxWithConstraints(
+    Row(
         modifier = modifier
-            .height(48.dp)
-            .clip(CircleShape)
-            .background(colors.surfaceContainerHigh)
-            .padding(4.dp)
+            .fillMaxWidth()
             .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
     ) {
-        val segmentWidth = maxWidth / options.size
-        val indicatorOffset by animateDpAsState(
-            targetValue = segmentWidth * options.indexOf(selected),
-            animationSpec = SolVeltMotion.spatial(),
-            label = "clusterIndicatorOffset",
-        )
-        val indicatorColor by animateColorAsState(
-            targetValue = if (selected == ClusterConfig.DEVNET) semantic.sandboxContainer else colors.primaryContainer,
-            animationSpec = SolVeltMotion.effects(),
-            label = "clusterIndicatorColor",
-        )
+        options.forEachIndexed { index, option ->
+            val isSelected = option == selected
+            val shapes = when (index) {
+                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }
+            val toggleColors = ToggleButtonDefaults.colors(
+                containerColor = colors.surfaceContainerHigh,
+                contentColor = colors.onSurfaceVariant,
+                checkedContainerColor = if (option == ClusterConfig.DEVNET) semantic.sandboxContainer else colors.primaryContainer,
+                checkedContentColor = if (option == ClusterConfig.DEVNET) semantic.onSandboxContainer else colors.onPrimaryContainer,
+            )
 
-        Box(
-            Modifier
-                .offset { IntOffset(indicatorOffset.roundToPx(), 0) }
-                .width(segmentWidth)
-                .fillMaxHeight()
-                .clip(CircleShape)
-                .background(indicatorColor),
-        )
-
-        Row(Modifier.fillMaxSize()) {
-            options.forEach { option ->
-                val isSelected = option == selected
-                val textColor by animateColorAsState(
-                    targetValue = when {
-                        !isSelected -> colors.onSurfaceVariant
-                        option == ClusterConfig.DEVNET -> semantic.onSandboxContainer
-                        else -> colors.onPrimaryContainer
-                    },
-                    animationSpec = SolVeltMotion.effects(),
-                    label = "clusterLabelColor",
+            ToggleButton(
+                checked = isSelected,
+                onCheckedChange = { checked -> if (checked) onSelect(option) },
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { role = Role.RadioButton },
+                shapes = shapes,
+                colors = toggleColors,
+            ) {
+                Text(
+                    text = option.label,
+                    style = MaterialTheme.typography.labelLarge,
                 )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .selectable(
-                            selected = isSelected,
-                            role = Role.RadioButton,
-                            onClick = { onSelect(option) },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = option.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = textColor,
-                    )
-                }
             }
         }
     }
