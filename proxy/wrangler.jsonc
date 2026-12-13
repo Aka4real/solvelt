@@ -1,6 +1,13 @@
 {
   // SolVelt proxy: the only place CoinGecko / Jupiter / paid-RPC keys live.
-  // Secrets are set with `wrangler secret put` (or proxy/.dev.vars locally), never here.
+  // Production secrets & fingerprints (never commit real values here):
+  //   wrangler secret put COINGECKO_API_KEY
+  //   wrangler secret put JUPITER_API_KEY
+  //   wrangler secret put SOLANA_MAINNET_RPC_URL
+  //   wrangler secret put SOLANA_DEVNET_RPC_URL
+  //   wrangler secret put ANDROID_DEBUG_SHA256
+  //   wrangler secret put ANDROID_RELEASE_SHA256
+  // Locally, place those variables in `proxy/.dev.vars` (git-ignored) for `wrangler dev`.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "solvelt-proxy",
   "main": "src/index.ts",
