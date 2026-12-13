@@ -1,0 +1,202 @@
+package com.solvelt.app.feature.pulse
+
+import android.content.Context
+import androidx.glance.appwidget.updateAll
+import com.solvelt.app.core.network.SolVeltApiClient
+import com.solvelt.app.core.network.SolVeltApiException
+import com.solvelt.app.core.wallet.SolVeltWalletManager
+import com.solvelt.app.core.wallet.WalletUiState
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Coordinates Pulse Hub portfolio/PnL/catalyst loading, read-only Seeker Genesis Token
+ * verification, DataStore persistence, and Glance widget updates.
+ */
+class PulseController(
+    private val appContext: Context,
+    private val wallet: SolVeltWalletManager,
+    private val api: SolVeltApiClient,
+    private val scope: CoroutineScope,
+) {
+    private val _state = MutableStateFlow(PulseUiState())
+    val state: StateFlow<PulseUiState> = _state.asStateFlow()
+
+    private var refreshJob: Job? = null
+
+    init {
+        wallet.state
+            .map { extractPubkey(it) }
+            .distinctUntilChanged()
+            .onEach { pubkey ->
+                if (pubkey == null) {
+                    onWalletDisconnected()
+                } else {
+                    onWalletConnected(pubkey)
+                }
+            }
+            .launchIn(scope)
+    }
+
+    fun refresh() {
+        val pubkey = extractPubkey(wallet.state.value) ?: return
+        loadPulseForWallet(pubkey)
+    }
+
+    fun syncWidgetNow() {
+        val pubkey = extractPubkey(wallet.state.value) ?: return
+        loadPulseForWallet(pubkey)
+    }
+
+    fun dismissError() {
+        _state.update {
+            it.copy(
+                errorKind = PulseErrorKind.NONE,
+                errorMessage = null,
+            )
+        }
+    }
+
+    private suspend fun onWalletConnected(pubkey: String) {
+        refreshJob?.cancel()
+        val previousCached = runCatching { PulseWidgetStore.readSnapshot(appContext) }.getOrNull()
+        val matchingCached = previousCached?.takeIf { it.walletAddress == pubkey && it.updatedAtIso != null }
+
+        _state.value = PulseUiState(
+            walletAddress = pubkey,
+            loading = matchingCached == null,
+            refreshing = matchingCached != null,
+            cachedSnapshot = matchingCached,
+            sgtChecked = matchingCached?.sgtChecked ?: false,
+            hasSgt = (matchingCached?.sgtChecked == true) && matchingCached.hasSgt,
+            sgtMintCount = if (matchingCached?.sgtChecked == true) matchingCached.sgtMintCount else 0,
+            lastSyncedAt = matchingCached?.updatedAtIso,
+        )
+
+        runCatching {
+            PulseWidgetStore.setActiveWallet(appContext, pubkey)
+            PulseSyncWorker.schedulePeriodicSync(appContext)
+            PulseGlanceWidget().updateAll(appContext)
+        }
+
+        loadPulseForWallet(pubkey)
+    }
+
+    private suspend fun onWalletDisconnected() {
+        refreshJob?.cancel()
+        _state.value = PulseUiState()
+        runCatching {
+            PulseSyncWorker.cancelPeriodicSync(appContext)
+            PulseWidgetStore.clearWalletData(appContext)
+            PulseGlanceWidget().updateAll(appContext)
+        }
+    }
+
+    private fun loadPulseForWallet(pubkey: String) {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            val hasCachedOrLive = _state.value.hasAnyMetrics
+            _state.update {
+                it.copy(
+                    walletAddress = pubkey,
+                    loading = !hasCachedOrLive,
+                    refreshing = true,
+                    errorKind = PulseErrorKind.NONE,
+                    errorMessage = null,
+                )
+            }
+            runCatching { PulseWidgetStore.setRefreshing(appContext, true) }
+
+            try {
+                coroutineScope {
+                    val pulseDeferred = async { api.fetchWalletPulse(pubkey) }
+                    val sgtDeferred = async {
+                        runCatching { api.checkSeekerGenesisToken(pubkey) }
+                    }
+
+                    val sgtOutcome = sgtDeferred.await()
+                    val sgtDto = sgtOutcome.getOrNull()
+                    val sgtChecked = sgtDto != null
+
+                    val pulseDto = pulseDeferred.await()
+                    val snapshot = PulseWidgetStore.fromNetworkResponses(
+                        walletAddress = pubkey,
+                        pulse = pulseDto,
+                        sgt = sgtDto,
+                        sgtChecked = sgtChecked,
+                    )
+
+                    _state.update {
+                        it.copy(
+                            walletAddress = pubkey,
+                            loading = false,
+                            refreshing = false,
+                            pulse = pulseDto,
+                            cachedSnapshot = snapshot,
+                            sgtChecked = sgtChecked,
+                            hasSgt = sgtChecked && sgtDto.hasSgt,
+                            sgtMintCount = if (sgtChecked) sgtDto.mintCount else 0,
+                            sgtUnavailableNote = if (sgtChecked) null else "SGT check temporarily unavailable",
+                            errorKind = PulseErrorKind.NONE,
+                            errorMessage = null,
+                            lastSyncedAt = pulseDto.updatedAt.takeIf { ts -> ts.isNotBlank() },
+                        )
+                    }
+
+                    runCatching {
+                        PulseWidgetStore.saveSnapshot(appContext, snapshot)
+                        PulseGlanceWidget().updateAll(appContext)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val (kind, message) = classifyError(e)
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        refreshing = false,
+                        errorKind = kind,
+                        errorMessage = message,
+                    )
+                }
+                runCatching {
+                    PulseWidgetStore.updateLastError(appContext, message)
+                    PulseGlanceWidget().updateAll(appContext)
+                }
+            }
+        }
+    }
+
+    private fun classifyError(e: Exception): Pair<PulseErrorKind, String> = when {
+        e is SolVeltApiException && e.statusCode == 429 ->
+            PulseErrorKind.RATE_LIMITED to
+                "Market data rate-limited (HTTP 429). Wait a moment and tap Retry."
+        e is IOException ->
+            PulseErrorKind.OFFLINE to
+                "You appear to be offline or the proxy timed out. Check your connection and retry."
+        else ->
+            PulseErrorKind.GENERIC to
+                (e.message?.takeIf { it.isNotBlank() } ?: "Could not load wallet Pulse data.")
+    }
+
+    private fun extractPubkey(state: WalletUiState): String? = when (state) {
+        is WalletUiState.Connected -> state.pubkey
+        is WalletUiState.Signing -> state.pubkey
+        is WalletUiState.Error -> state.pubkey
+        WalletUiState.Disconnected, WalletUiState.Connecting -> null
+    }
+}

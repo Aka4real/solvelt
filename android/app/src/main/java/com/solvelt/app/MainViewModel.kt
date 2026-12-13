@@ -1,22 +1,31 @@
 package com.solvelt.app
 
 import android.app.Application
+import android.content.Context
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solvelt.app.core.cluster.ClusterConfig
-import com.solvelt.app.core.proxy.FiatCurrency
-import com.solvelt.app.core.proxy.SolVeltProxyClient
+import com.solvelt.app.core.network.FiatCurrency
+import com.solvelt.app.core.network.LiquidTokenDto
+import com.solvelt.app.core.network.SolVeltApiClient
 import com.solvelt.app.core.solana.SolanaRpc
 import com.solvelt.app.core.solana.TransferTx
 import com.solvelt.app.core.wallet.SolVeltWalletManager
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.lensrug.LensRugController
+import com.solvelt.app.feature.lensrug.LensRugUiState
+import com.solvelt.app.feature.pulse.PulseController
+import com.solvelt.app.feature.pulse.PulseFormatter
+import com.solvelt.app.feature.pulse.PulseUiState
 import com.solvelt.app.feature.tapsettle.MerchantTargetMode
-import com.solvelt.app.feature.tapsettle.PaymentAsset
 import com.solvelt.app.feature.tapsettle.TapSettleController
+import com.solvelt.app.feature.tapsettle.TapSettleMode
 import com.solvelt.app.feature.tapsettle.TapSettleUiState
+import com.solvelt.app.feature.tapsettle.nfc.NdefInvoiceStore
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,19 +40,55 @@ sealed interface TestTxState {
     data class Failure(val message: String) : TestTxState
 }
 
+enum class SolVeltTab(val title: String) {
+    TapSettle("TapSettle"),
+    LensRug("LensRug"),
+    Pulse("Pulse"),
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val wallet = SolVeltWalletManager(application, viewModelScope)
-    private val proxy = SolVeltProxyClient()
-    private val tapSettle = TapSettleController(wallet, proxy, viewModelScope)
+    private val api = SolVeltApiClient()
+    private val tapSettle = TapSettleController(
+        wallet = wallet,
+        api = api,
+        scope = viewModelScope,
+        nfcAvailable = NdefInvoiceStore.isNfcHardwareAvailable(application),
+    )
+    private val lensRug = LensRugController(
+        wallet = wallet,
+        api = api,
+        scope = viewModelScope,
+    )
+    private val pulse = PulseController(
+        appContext = application.applicationContext,
+        wallet = wallet,
+        api = api,
+        scope = viewModelScope,
+    )
 
     val dialogs = wallet.dialogs
     val walletState: StateFlow<WalletUiState> = wallet.state
     val cluster: StateFlow<ClusterConfig> = wallet.cluster
     val tapSettleState: StateFlow<TapSettleUiState> = tapSettle.state
+    val lensRugState: StateFlow<LensRugUiState> = lensRug.state
+    val pulseState: StateFlow<PulseUiState> = pulse.state
+
+    private val _selectedTab = MutableStateFlow(SolVeltTab.TapSettle)
+    val selectedTab: StateFlow<SolVeltTab> = _selectedTab.asStateFlow()
 
     private val _testTx = MutableStateFlow<TestTxState>(TestTxState.Idle)
     val testTx: StateFlow<TestTxState> = _testTx.asStateFlow()
+
+    override fun onCleared() {
+        api.close()
+        super.onCleared()
+    }
+
+    fun selectTab(tab: SolVeltTab) {
+        _selectedTab.value = tab
+    }
 
     fun connect(host: ComponentActivity) {
         host.lifecycleScope.launch { wallet.connect(host) }
@@ -61,23 +106,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissWalletError() = wallet.clearError()
 
+    // TapSettle
+    fun selectTapSettleMode(mode: TapSettleMode) =
+        tapSettle.selectMode(mode, cluster.value, connectedPubkey())
     fun refreshFiatRates() = tapSettle.refreshRates()
     fun selectTapSettleCurrency(currency: FiatCurrency) = tapSettle.selectCurrency(currency)
-    fun updateTapSettleAmount(raw: String) = tapSettle.updateAmountInput(raw)
+    fun onTapSettleKeypadPress(key: String) = tapSettle.onKeypadPress(key)
     fun selectTapSettlePreset(amount: Long) = tapSettle.selectPresetAmount(amount)
     fun selectTapSettleMerchantMode(mode: MerchantTargetMode) = tapSettle.selectMerchantMode(mode)
     fun updateTapSettleCustomMerchant(addr: String) = tapSettle.updateCustomMerchantInput(addr)
     fun createTapSettleInvoice() = tapSettle.createInvoice(cluster.value, connectedPubkey())
-    fun selectTapSettlePaymentAsset(asset: PaymentAsset) =
-        tapSettle.selectPaymentAsset(asset, cluster.value, connectedPubkey())
+    fun simulateTapCheckout() = tapSettle.simulateTapCheckout(cluster.value, connectedPubkey())
+    fun openQrScanner() = tapSettle.setQrScannerVisible(true)
+    fun dismissQrScanner() = tapSettle.setQrScannerVisible(false)
+    fun updateManualUriInput(raw: String) = tapSettle.updateManualUriInput(raw)
+
+    fun handleIncomingSolanaPayUri(rawUri: String) {
+        _selectedTab.value = SolVeltTab.TapSettle
+        tapSettle.ingestSolanaPayUri(rawUri, cluster.value, connectedPubkey())
+    }
+
+    fun refreshBuyerTokens() = tapSettle.loadBuyerLiquidTokens(cluster.value, connectedPubkey())
+    fun selectBuyerToken(token: LiquidTokenDto) =
+        tapSettle.selectBuyerToken(token, cluster.value, connectedPubkey())
+
+    fun openTokenInLensRug(mint: String, symbol: String) {
+        _selectedTab.value = SolVeltTab.LensRug
+        lensRug.inspectMint(mint, sourceLabel = "TapSettle · $symbol")
+    }
+
     fun switchTapSettleToDemoMerchant() =
         tapSettle.switchInvoiceToDemoMerchant(cluster.value, connectedPubkey())
     fun requestTapSettleQuote() = tapSettle.requestQuote(cluster.value, connectedPubkey())
     fun payTapSettleInvoice(host: ComponentActivity) =
         tapSettle.payQuotedInvoice(host, cluster.value, connectedPubkey())
+    fun updateExternalSig(sig: String) = tapSettle.updateExternalSignatureInput(sig)
+    fun verifyExternalSig(sig: String) = tapSettle.verifyExternalSignature(sig, cluster.value)
     fun retryTapSettleVerify() = tapSettle.retryVerify(cluster.value)
     fun resetTapSettleInvoice() = tapSettle.resetInvoice()
     fun dismissTapSettleError() = tapSettle.dismissError()
+
+    // LensRug & Android Share Sheet
+    fun toggleLensRugScanner(expanded: Boolean) = lensRug.setScannerExpanded(expanded)
+    fun inspectLensRugMint(mint: String, sourceLabel: String) = lensRug.inspectMint(mint, sourceLabel)
+    fun openLensRugPasteDialog() = lensRug.setPasteDialogVisible(true)
+    fun dismissLensRugPasteDialog() = lensRug.setPasteDialogVisible(false)
+    fun updateLensRugPasteInput(raw: String) = lensRug.updatePasteInput(raw)
+    fun submitLensRugPaste(raw: String) = lensRug.ingestRawInput(raw, sourceLabel = "Pasted Mint / URL")
+    fun selectLensRugQuickBuyAmount(amount: Long) = lensRug.selectQuickBuyAmount(amount)
+    fun triggerLensRugQuickBuy(host: ComponentActivity) =
+        lensRug.quickBuyViaJupiterV2(host, cluster.value, connectedPubkey())
+    fun dismissLensRugError() = lensRug.dismissError()
+
+    fun handleSharedText(rawText: String) {
+        _selectedTab.value = SolVeltTab.LensRug
+        lensRug.ingestRawInput(rawText, sourceLabel = "Shared Link / Text")
+    }
+
+    fun handleSharedImageUri(context: Context, uri: Uri) {
+        _selectedTab.value = SolVeltTab.LensRug
+        lensRug.ingestSharedImage(context.applicationContext, uri)
+    }
+
+    // Pulse & Home Widget Deep Links
+    fun refreshPulse() = pulse.refresh()
+    fun syncPulseWidget() = pulse.syncWidgetNow()
+    fun dismissPulseError() = pulse.dismissError()
+
+    fun openPulseTokenInLensRug(mint: String, sourceLabel: String) {
+        _selectedTab.value = SolVeltTab.LensRug
+        lensRug.inspectMint(mint, sourceLabel = sourceLabel)
+    }
+
+    fun handleSolVeltDeepLink(uri: Uri) {
+        val raw = uri.toString()
+        val rebalanceMint = PulseFormatter.parseRebalanceMint(raw)
+        if (rebalanceMint != null) {
+            _selectedTab.value = SolVeltTab.LensRug
+            lensRug.inspectMint(rebalanceMint, sourceLabel = "Pulse Widget · Rebalance")
+        } else if (PulseFormatter.isPulseHomeUri(raw)) {
+            _selectedTab.value = SolVeltTab.Pulse
+            pulse.refresh()
+        }
+    }
 
     private fun connectedPubkey(): String? =
         (walletState.value as? WalletUiState.Connected)?.pubkey

@@ -1,14 +1,55 @@
-import { ATTRIBUTION, redactErrorMessage } from "../constants.js";
-import type { Env, RwaWhitelistEntry, RwaWhitelistSnapshot } from "../types.js";
+import {
+  ATTRIBUTION,
+  DEFAULT_FIAT_CURRENCIES,
+  SOL_MINT,
+  redactErrorMessage,
+} from "../constants.js";
+import type { AttributionLink, Env, RwaWhitelistEntry, RwaWhitelistSnapshot } from "../types.js";
 
 const PRO_BASE = "https://pro-api.coingecko.com/api/v3";
 const DEMO_BASE = "https://api.coingecko.com/api/v3";
 const GECKOTERMINAL_BASE = "https://api.geckoterminal.com/api/v2";
 
-const KV_FIAT_KEY = "fiat:rates:v1";
-const KV_RWA_KEY = "rwa:solana-whitelist:v1";
 const FIAT_TTL_SECONDS = 60;
+const LIQUID_TOKENS_TTL_SECONDS = 30;
+export const RWA_KV_KEY = "rwa:solana-whitelist:v2";
 const RWA_TTL_SECONDS = 6 * 60 * 60;
+
+const PRIORITY_RWA_SYMBOLS = new Set([
+  "nvda",
+  "nvdax",
+  "aapl",
+  "aaplx",
+  "tsla",
+  "tslax",
+  "spy",
+  "spyx",
+  "qqq",
+  "qqqx",
+  "msft",
+  "msftx",
+  "googl",
+  "googlx",
+  "amzn",
+  "amzax",
+  "meta",
+  "metax",
+  "coin",
+  "coinx",
+  "mstr",
+  "mstrx",
+  "xau",
+  "gold",
+  "xaut",
+  "paxg",
+  "xag",
+  "silver",
+  "tbill",
+  "ousg",
+  "usdy",
+  "usyc",
+  "buidl",
+]);
 
 export class CoinGeckoApiError extends Error {
   constructor(
@@ -76,7 +117,6 @@ function buildCoinGeckoRequest(
     headers["x-cg-demo-api-key"] = key;
     return { url: `${DEMO_BASE}${path}`, headers };
   }
-  // Keyless fallback: onchain endpoints use GeckoTerminal directly without `/onchain`.
   if (path.startsWith("/onchain/")) {
     return { url: `${GECKOTERMINAL_BASE}${path.slice("/onchain".length)}`, headers };
   }
@@ -103,21 +143,32 @@ async function fetchCgJson<T>(env: Env, path: string): Promise<T> {
 }
 
 export interface FiatRatesPayload {
-  baseCurrencies: ["usd-coin", "solana"];
-  vsCurrencies: ["ngn", "usd", "eur", "gbp"];
+  currencies: string[];
+  usdcRates: Record<string, number | undefined>;
+  solRates: Record<string, number | undefined>;
   rates: {
     usdc: Record<string, number | undefined>;
     sol: Record<string, number | undefined>;
   };
   cached: boolean;
+  updatedAt: string;
   fetchedAt: string;
   attribution: typeof ATTRIBUTION.coingecko;
 }
 
-export async function fetchFiatRates(env: Env): Promise<FiatRatesPayload> {
+export async function fetchFiatRates(
+  env: Env,
+  currencies: readonly string[] = DEFAULT_FIAT_CURRENCIES,
+): Promise<FiatRatesPayload> {
+  const normalized = Array.from(
+    new Set(currencies.map((c) => c.trim().toLowerCase()).filter(Boolean)),
+  ).sort();
+  const list = normalized.length > 0 ? normalized : [...DEFAULT_FIAT_CURRENCIES];
+  const cacheKey = `fiat:rates:v2:${list.join(",")}`;
+
   try {
-    const cached = await env.SOLVELT_KV?.get<FiatRatesPayload>(KV_FIAT_KEY, "json");
-    if (cached) {
+    const cached = await env.SOLVELT_KV?.get<FiatRatesPayload>(cacheKey, "json");
+    if (cached && cached.usdcRates) {
       return { ...cached, cached: true };
     }
   } catch {
@@ -126,23 +177,26 @@ export async function fetchFiatRates(env: Env): Promise<FiatRatesPayload> {
 
   const raw = await fetchCgJson<Record<string, Record<string, number | undefined>>>(
     env,
-    "/simple/price?ids=usd-coin,solana&vs_currencies=ngn,usd,eur,gbp&include_24hr_change=true&include_last_updated_at=true",
+    `/simple/price?ids=usd-coin,solana&vs_currencies=${encodeURIComponent(list.join(","))}&include_24hr_change=true&include_last_updated_at=true`,
   );
 
+  const usdc = raw["usd-coin"] ?? {};
+  const sol = raw["solana"] ?? {};
+  const nowIso = new Date().toISOString();
+
   const payload: FiatRatesPayload = {
-    baseCurrencies: ["usd-coin", "solana"],
-    vsCurrencies: ["ngn", "usd", "eur", "gbp"],
-    rates: {
-      usdc: raw["usd-coin"] ?? {},
-      sol: raw["solana"] ?? {},
-    },
+    currencies: list,
+    usdcRates: usdc,
+    solRates: sol,
+    rates: { usdc, sol },
     cached: false,
-    fetchedAt: new Date().toISOString(),
+    updatedAt: nowIso,
+    fetchedAt: nowIso,
     attribution: ATTRIBUTION.coingecko,
   };
 
   try {
-    await env.SOLVELT_KV?.put(KV_FIAT_KEY, JSON.stringify(payload), {
+    await env.SOLVELT_KV?.put(cacheKey, JSON.stringify(payload), {
       expirationTtl: FIAT_TTL_SECONDS,
     });
   } catch {
@@ -152,20 +206,196 @@ export async function fetchFiatRates(env: Env): Promise<FiatRatesPayload> {
   return payload;
 }
 
-interface IssuerListItem {
-  id: string;
-  name: string;
+interface RawWalletBalanceEntry {
+  network?: string;
+  address?: string;
+  token_type?: string;
+  name?: string;
+  symbol?: string;
+  decimals?: number;
+  coingecko_coin_id?: string | null;
+  balance_raw?: string | null;
+  balance?: string | number | null;
+  price_usd?: string | null;
+  value_usd?: string | null;
+  h24_price_change_percentage?: string | null;
+  total_reserve_in_usd?: string | null;
 }
 
-interface IssuerDetailResponse {
-  id: string;
+interface RawWalletBalancesResponse {
+  data?: {
+    attributes?: {
+      wallet_address?: string;
+      total_value_usd?: string | null;
+      total_holdings?: number;
+      balances?: RawWalletBalanceEntry[];
+    };
+  };
+}
+
+interface OnchainSimplePriceResponse {
+  data?: {
+    attributes?: {
+      token_prices?: Record<string, string | null>;
+      total_reserve_in_usd?: Record<string, string | null>;
+      h24_price_change_percentage?: Record<string, string | null>;
+    };
+  };
+}
+
+export interface LiquidTokenItem {
+  mint: string;
+  tokenType: string;
   name: string;
-  tokens?: Array<{
-    id: string;
-    symbol?: string;
-    name?: string;
-    platforms?: Record<string, string>;
-  }>;
+  symbol: string;
+  decimals: number;
+  balance: string;
+  balanceRaw: string | null;
+  priceUsd: string | null;
+  valueUsd: string | null;
+  totalReserveInUsd: string | null;
+  coingeckoCoinId: string | null;
+}
+
+export interface LiquidTokensResult {
+  wallet: string;
+  cluster: "mainnet-beta" | "devnet";
+  tokens: LiquidTokenItem[];
+  cached: boolean;
+  updatedAt: string;
+  attribution: AttributionLink[];
+}
+
+export async function fetchMainnetLiquidTokens(
+  env: Env,
+  walletAddr: string,
+): Promise<LiquidTokensResult> {
+  const cacheKey = `liquid-tokens:mainnet-beta:${walletAddr}`;
+  try {
+    const cached = await env.SOLVELT_KV?.get<LiquidTokensResult>(cacheKey, "json");
+    if (cached && Array.isArray(cached.tokens)) {
+      return { ...cached, cached: true };
+    }
+  } catch {
+    // Fall through to live lookup.
+  }
+
+  const encodedAddr = encodeURIComponent(walletAddr);
+  // IMPORTANT: Never mix EVM networks with `solana` in `networks=`.
+  const balancesRes = await fetchCgJson<RawWalletBalancesResponse>(
+    env,
+    `/onchain/wallets/${encodedAddr}/balances?networks=solana&reserve_in_usd_min=10000&sort=value_usd_desc`,
+  );
+
+  const rawList = balancesRes.data?.attributes?.balances ?? [];
+  const mintsToPrice = Array.from(
+    new Set(
+      rawList
+        .map((item) => {
+          const isNative = item.token_type === "native" || !item.address;
+          return isNative ? SOL_MINT : item.address!.trim();
+        })
+        .filter(Boolean),
+    ),
+  ).slice(0, 30);
+
+  let priceAttrs: NonNullable<NonNullable<OnchainSimplePriceResponse["data"]>["attributes"]> = {};
+  if (mintsToPrice.length > 0) {
+    try {
+      const priceRes = await fetchCgJson<OnchainSimplePriceResponse>(
+        env,
+        `/onchain/simple/networks/solana/token_price/${encodeURIComponent(mintsToPrice.join(","))}?include_total_reserve_in_usd=true`,
+      );
+      priceAttrs = priceRes.data?.attributes ?? {};
+    } catch {
+      // Non-fatal: balances response already carries fallback price_usd/value_usd.
+    }
+  }
+
+  const tokenPrices = priceAttrs.token_prices ?? {};
+  const reservesByMint = priceAttrs.total_reserve_in_usd ?? {};
+
+  const tokens: LiquidTokenItem[] = rawList.map((item) => {
+    const isNative = item.token_type === "native" || !item.address;
+    const mint = isNative ? SOL_MINT : item.address!.trim();
+    const decimals = typeof item.decimals === "number" ? item.decimals : isNative ? 9 : 0;
+    const resolvedBalance = resolveTokenBalance(item.balance, item.balance_raw, decimals);
+    const priceUsd = tokenPrices[mint] ?? item.price_usd ?? null;
+    const totalReserveInUsd = reservesByMint[mint] ?? item.total_reserve_in_usd ?? null;
+
+    let valueUsd = item.value_usd ?? null;
+    if (!valueUsd && priceUsd) {
+      const balNum = Number(resolvedBalance);
+      const pxNum = Number(priceUsd);
+      if (Number.isFinite(balNum) && Number.isFinite(pxNum)) {
+        valueUsd = (balNum * pxNum).toFixed(4);
+      }
+    }
+
+    return {
+      mint,
+      tokenType: item.token_type ?? (isNative ? "native" : "spl"),
+      name: item.name ?? (isNative ? "Solana" : ""),
+      symbol: item.symbol ?? (isNative ? "SOL" : ""),
+      decimals,
+      balance: resolvedBalance,
+      balanceRaw: item.balance_raw ?? null,
+      priceUsd,
+      valueUsd,
+      totalReserveInUsd,
+      coingeckoCoinId: item.coingecko_coin_id ?? null,
+    };
+  });
+
+  const payload: LiquidTokensResult = {
+    wallet: walletAddr,
+    cluster: "mainnet-beta",
+    tokens,
+    cached: false,
+    updatedAt: new Date().toISOString(),
+    attribution: [ATTRIBUTION.coingecko, ATTRIBUTION.geckoterminal],
+  };
+
+  try {
+    await env.SOLVELT_KV?.put(cacheKey, JSON.stringify(payload), {
+      expirationTtl: LIQUID_TOKENS_TTL_SECONDS,
+    });
+  } catch {
+    // Non-fatal.
+  }
+
+  return payload;
+}
+
+export interface SolanaTokenMarketInfo {
+  mint: string;
+  decimals: number;
+  priceUsd: number;
+  symbol: string | null;
+  name: string | null;
+}
+
+export async function fetchSolanaTokenMarketInfo(
+  env: Env,
+  mint: string,
+): Promise<SolanaTokenMarketInfo> {
+  const res = await fetchCgJson<OnchainTokenResponse>(
+    env,
+    `/onchain/networks/solana/tokens/${encodeURIComponent(mint)}`,
+  );
+  const attrs = res.data?.attributes;
+  const priceUsd = attrs?.price_usd ? Number(attrs.price_usd) : NaN;
+  const decimals = typeof attrs?.decimals === "number" ? attrs.decimals : NaN;
+  if (!Number.isFinite(priceUsd) || priceUsd <= 0 || !Number.isInteger(decimals) || decimals < 0) {
+    throw new CoinGeckoApiError(422, `Missing live price or decimals for token ${mint}`);
+  }
+  return {
+    mint,
+    decimals,
+    priceUsd,
+    symbol: attrs?.symbol ?? null,
+    name: attrs?.name ?? null,
+  };
 }
 
 interface RwaListItem {
@@ -194,18 +424,42 @@ interface RwaDetailResponse {
 
 function addEntryToSnapshot(snapshot: RwaWhitelistSnapshot, entry: RwaWhitelistEntry) {
   snapshot.byMint[entry.mint] = entry;
-  const sym = entry.symbol.toLowerCase();
-  if (!snapshot.bySymbol[sym]) {
-    snapshot.bySymbol[sym] = [];
-  }
-  if (!snapshot.bySymbol[sym].some((e) => e.mint === entry.mint)) {
-    snapshot.bySymbol[sym].push(entry);
+  for (const rawSym of [entry.symbol, entry.rwaSymbol]) {
+    const sym = rawSym.trim().toLowerCase();
+    if (!sym) continue;
+    if (!snapshot.bySymbol[sym]) {
+      snapshot.bySymbol[sym] = [];
+    }
+    if (!snapshot.bySymbol[sym].some((e) => e.mint === entry.mint)) {
+      snapshot.bySymbol[sym].push(entry);
+    }
   }
 }
 
+function normalizeRwaSymbolCandidates(symbol: string): string[] {
+  const lower = symbol.trim().toLowerCase();
+  if (!lower) return [];
+  const candidates = new Set<string>([lower]);
+  if (lower.endsWith("x") && lower.length > 2) {
+    candidates.add(lower.slice(0, -1));
+  }
+  if (lower.endsWith("on") && lower.length > 3) {
+    candidates.add(lower.slice(0, -2));
+  }
+  if (lower === "xaut") {
+    candidates.add("xau");
+    candidates.add("gold");
+  }
+  return Array.from(candidates);
+}
+
+/**
+ * Maintains the 6h KV-cached Solana RWA whitelist built from `/rwas/list` + `/rwas/{id}?tokens=true`.
+ * Prioritizes major tokenized stocks/ETFs/commodities while staying safely within Worker subrequest budgets.
+ */
 export async function getRwaWhitelist(env: Env): Promise<RwaWhitelistSnapshot> {
   try {
-    const cached = await env.SOLVELT_KV?.get<RwaWhitelistSnapshot>(KV_RWA_KEY, "json");
+    const cached = await env.SOLVELT_KV?.get<RwaWhitelistSnapshot>(RWA_KV_KEY, "json");
     if (cached && cached.byMint) {
       return cached;
     }
@@ -219,40 +473,60 @@ export async function getRwaWhitelist(env: Env): Promise<RwaWhitelistSnapshot> {
     bySymbol: {},
   };
 
-  const issuers = await fetchCgJson<IssuerListItem[]>(env, "/rwas/issuers/list");
-  const list = Array.isArray(issuers) ? issuers.slice(0, 50) : [];
+  const rwaList = await fetchCgJson<RwaListItem[]>(env, "/rwas/list");
+  const allItems = Array.isArray(rwaList) ? rwaList : [];
 
-  // Bounded concurrency (5) across issuer lookups so we don't burst upstream rate limits.
+  const prioritized: RwaListItem[] = [];
+  const rest: RwaListItem[] = [];
+  for (const item of allItems) {
+    const sym = (item.symbol ?? "").toLowerCase();
+    const id = (item.id ?? "").toLowerCase();
+    if (PRIORITY_RWA_SYMBOLS.has(sym) || PRIORITY_RWA_SYMBOLS.has(id)) {
+      prioritized.push(item);
+    } else {
+      rest.push(item);
+    }
+  }
+
+  const ordered = [...prioritized, ...rest].slice(0, 25);
   const BATCH_SIZE = 5;
-  for (let i = 0; i < list.length; i += BATCH_SIZE) {
-    const batch = list.slice(i, i + BATCH_SIZE);
+
+  for (let i = 0; i < ordered.length; i += BATCH_SIZE) {
+    const batch = ordered.slice(i, i + BATCH_SIZE);
     const details = await Promise.allSettled(
-      batch.map((issuer) =>
-        fetchCgJson<IssuerDetailResponse>(env, `/rwas/issuers/${encodeURIComponent(issuer.id)}`),
+      batch.map((rwa) =>
+        fetchCgJson<RwaDetailResponse>(
+          env,
+          `/rwas/${encodeURIComponent(rwa.id)}?tokens=true`,
+        ),
       ),
     );
     for (let j = 0; j < details.length; j++) {
       const result = details[j];
       if (result.status !== "fulfilled" || !result.value) continue;
-      const issuerMeta = batch[j];
-      const issuerDetail = result.value;
-      for (const tok of issuerDetail.tokens ?? []) {
+      const meta = batch[j];
+      const detail = result.value;
+      for (const tok of detail.tokens ?? []) {
         const solanaMint = tok.platforms?.solana?.trim();
         if (!solanaMint) continue;
         addEntryToSnapshot(snapshot, {
           mint: solanaMint,
           coinId: tok.id,
-          symbol: tok.symbol ?? "",
-          name: tok.name ?? tok.id,
-          issuerId: issuerDetail.id || issuerMeta.id,
-          issuerName: issuerDetail.name || issuerMeta.name,
+          symbol: tok.symbol ?? detail.symbol ?? meta.symbol,
+          name: tok.name ?? detail.name ?? meta.name,
+          rwaId: detail.id || meta.id,
+          rwaSymbol: detail.symbol ?? meta.symbol,
+          rwaName: detail.name ?? meta.name,
+          assetType: detail.asset_type ?? meta.asset_type,
+          issuerId: tok.issuer_details?.id ?? "verified-rwa",
+          issuerName: tok.issuer_details?.name ?? "Verified RWA Issuer",
         });
       }
     }
   }
 
   try {
-    await env.SOLVELT_KV?.put(KV_RWA_KEY, JSON.stringify(snapshot), {
+    await env.SOLVELT_KV?.put(RWA_KV_KEY, JSON.stringify(snapshot), {
       expirationTtl: RWA_TTL_SECONDS,
     });
   } catch {
@@ -260,6 +534,23 @@ export async function getRwaWhitelist(env: Env): Promise<RwaWhitelistSnapshot> {
   }
 
   return snapshot;
+}
+
+export async function getCachedRwaWhitelistCount(env: Env): Promise<number> {
+  try {
+    const cached = await env.SOLVELT_KV?.get<RwaWhitelistSnapshot>(RWA_KV_KEY, "json");
+    if (cached && cached.byMint) {
+      return Object.keys(cached.byMint).length;
+    }
+  } catch {
+    // Ignore KV errors and attempt warm load below.
+  }
+  try {
+    const fresh = await getRwaWhitelist(env);
+    return Object.keys(fresh.byMint).length;
+  } catch {
+    return 0;
+  }
 }
 
 export async function lookupRwaBySymbolOrMint(
@@ -272,7 +563,7 @@ export async function lookupRwaBySymbolOrMint(
   try {
     snapshot = await getRwaWhitelist(env);
   } catch {
-    return null;
+    snapshot = { updatedAt: new Date().toISOString(), byMint: {}, bySymbol: {} };
   }
 
   if (snapshot.byMint[mint]) {
@@ -284,38 +575,56 @@ export async function lookupRwaBySymbolOrMint(
     if (byCoinId) return byCoinId;
   }
 
-  // Fallback: verify directly via `/rwas/list` + `/rwas/{id}` if symbol matches an RWA asset.
-  const sym = symbol?.trim().toLowerCase();
-  if (!sym) return null;
+  const candidates = symbol ? normalizeRwaSymbolCandidates(symbol) : [];
+  if (candidates.length === 0) return null;
 
   try {
     const rwaList = await fetchCgJson<RwaListItem[]>(env, "/rwas/list");
-    const candidate = Array.isArray(rwaList)
-      ? rwaList.find((item) => item.symbol?.toLowerCase() === sym)
-      : undefined;
-    if (!candidate) return null;
+    const matchedRwas = (Array.isArray(rwaList) ? rwaList : [])
+      .filter((item) => {
+        const itemSym = item.symbol?.toLowerCase();
+        const itemId = item.id?.toLowerCase();
+        return candidates.some((c) => itemSym === c || itemId === c);
+      })
+      .slice(0, 3);
 
-    const detail = await fetchCgJson<RwaDetailResponse>(
-      env,
-      `/rwas/${encodeURIComponent(candidate.id)}`,
-    );
-    const matched = detail.tokens?.find(
-      (t) =>
-        t.platforms?.solana?.trim() === mint ||
-        (coinId && t.id === coinId),
-    );
-    if (!matched) return null;
+    for (const candidate of matchedRwas) {
+      const detail = await fetchCgJson<RwaDetailResponse>(
+        env,
+        `/rwas/${encodeURIComponent(candidate.id)}?tokens=true`,
+      );
+      const matched = detail.tokens?.find(
+        (t) =>
+          t.platforms?.solana?.trim() === mint ||
+          (coinId && t.id === coinId),
+      );
+      if (!matched) continue;
 
-    return {
-      mint,
-      coinId: matched.id,
-      symbol: matched.symbol ?? detail.symbol ?? symbol ?? "",
-      name: matched.name ?? detail.name ?? candidate.name,
-      issuerId: matched.issuer_details?.id ?? "verified-rwa",
-      issuerName: matched.issuer_details?.name ?? "Verified RWA Issuer",
-      assetType: detail.asset_type ?? candidate.asset_type,
-      rwaId: detail.id,
-    };
+      const entry: RwaWhitelistEntry = {
+        mint,
+        coinId: matched.id,
+        symbol: matched.symbol ?? detail.symbol ?? symbol ?? "",
+        name: matched.name ?? detail.name ?? candidate.name,
+        rwaId: detail.id,
+        rwaSymbol: detail.symbol ?? candidate.symbol,
+        rwaName: detail.name ?? candidate.name,
+        assetType: detail.asset_type ?? candidate.asset_type,
+        issuerId: matched.issuer_details?.id ?? "verified-rwa",
+        issuerName: matched.issuer_details?.name ?? "Verified RWA Issuer",
+      };
+
+      addEntryToSnapshot(snapshot, entry);
+      try {
+        await env.SOLVELT_KV?.put(RWA_KV_KEY, JSON.stringify(snapshot), {
+          expirationTtl: RWA_TTL_SECONDS,
+        });
+      } catch {
+        // Non-fatal.
+      }
+
+      return entry;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -342,7 +651,20 @@ export interface OnchainTokenResponse {
   included?: Array<{
     id?: string;
     type?: string;
-    attributes?: Record<string, unknown>;
+    attributes?: {
+      name?: string;
+      address?: string;
+      reserve_in_usd?: string | null;
+      transactions?: {
+        h24?: {
+          buys?: number;
+          sells?: number;
+          buyers?: number;
+          sellers?: number;
+          unique_traders?: number;
+        };
+      };
+    };
   }>;
 }
 
@@ -386,28 +708,48 @@ export interface OnchainTopHoldersResponse {
   };
 }
 
+export interface OnchainTokenTradesResponse {
+  data?: Array<{
+    id?: string;
+    type?: string;
+    attributes?: {
+      kind?: string;
+      volume_in_usd?: string | null;
+      block_timestamp?: string;
+      tx_hash?: string;
+      tx_from_address?: string;
+      is_anomalous?: boolean;
+    };
+  }>;
+}
+
 export interface TokenXrayRawInputs {
   tokenData: OnchainTokenResponse | null;
   tokenInfo: OnchainTokenInfoResponse | null;
   topHolders: OnchainTopHoldersResponse | null;
+  trades: OnchainTokenTradesResponse | null;
   tokenDataError?: { status: number; message: string };
 }
 
 export async function fetchTokenXrayInputs(env: Env, mint: string): Promise<TokenXrayRawInputs> {
   const encodedMint = encodeURIComponent(mint);
   // IMPORTANT: Never pass `checks=no_honeypot` for Solana!
-  const [tokenDataRes, tokenInfoRes, topHoldersRes] = await Promise.allSettled([
-    fetchCgJson<OnchainTokenResponse>(
-      env,
-      `/onchain/networks/solana/tokens/${encodedMint}?include=top_pools`,
-    ),
+  const [tokenInfoRes, tokenDataRes, topHoldersRes, tradesRes] = await Promise.allSettled([
     fetchCgJson<OnchainTokenInfoResponse>(
       env,
       `/onchain/networks/solana/tokens/${encodedMint}/info`,
     ),
+    fetchCgJson<OnchainTokenResponse>(
+      env,
+      `/onchain/networks/solana/tokens/${encodedMint}?include=top_pools`,
+    ),
     fetchCgJson<OnchainTopHoldersResponse>(
       env,
-      `/onchain/networks/solana/tokens/${encodedMint}/top_holders`,
+      `/onchain/networks/solana/tokens/${encodedMint}/top_holders?holders=20`,
+    ),
+    fetchCgJson<OnchainTokenTradesResponse>(
+      env,
+      `/onchain/networks/solana/tokens/${encodedMint}/trades?include_anomalous=true&per_page=100`,
     ),
   ]);
 
@@ -422,37 +764,11 @@ export async function fetchTokenXrayInputs(env: Env, mint: string): Promise<Toke
       : undefined;
 
   return {
-    tokenData,
     tokenInfo: tokenInfoRes.status === "fulfilled" ? tokenInfoRes.value : null,
+    tokenData,
     topHolders: topHoldersRes.status === "fulfilled" ? topHoldersRes.value : null,
+    trades: tradesRes.status === "fulfilled" ? tradesRes.value : null,
     tokenDataError,
-  };
-}
-
-interface RawWalletBalanceEntry {
-  network?: string;
-  address?: string;
-  token_type?: string;
-  name?: string;
-  symbol?: string;
-  decimals?: number;
-  coingecko_coin_id?: string | null;
-  balance_raw?: string | null;
-  balance?: string | null;
-  price_usd?: string | null;
-  value_usd?: string | null;
-  h24_price_change_percentage?: string | null;
-  total_reserve_in_usd?: string | null;
-}
-
-interface RawWalletBalancesResponse {
-  data?: {
-    attributes?: {
-      wallet_address?: string;
-      total_value_usd?: string | null;
-      total_holdings?: number;
-      balances?: RawWalletBalanceEntry[];
-    };
   };
 }
 
@@ -521,13 +837,14 @@ export async function fetchWalletPulse(env: Env, addr: string): Promise<WalletPu
 
   const attrs = balancesRes.value.data?.attributes;
   const holdings: NormalizedWalletHolding[] = (attrs?.balances ?? []).map((item) => {
-    const decimals = typeof item.decimals === "number" ? item.decimals : 0;
+    const isNative = item.token_type === "native" || !item.address;
+    const decimals = typeof item.decimals === "number" ? item.decimals : isNative ? 9 : 0;
     return {
       network: "solana",
-      mint: item.address ?? "",
-      tokenType: item.token_type ?? "spl",
-      name: item.name ?? "",
-      symbol: item.symbol ?? "",
+      mint: isNative ? SOL_MINT : item.address!.trim(),
+      tokenType: item.token_type ?? (isNative ? "native" : "spl"),
+      name: item.name ?? (isNative ? "Solana" : ""),
+      symbol: item.symbol ?? (isNative ? "SOL" : ""),
       decimals,
       coingeckoCoinId: item.coingecko_coin_id ?? null,
       balance: resolveTokenBalance(item.balance, item.balance_raw, decimals),
@@ -552,4 +869,120 @@ export async function fetchWalletPulse(env: Env, addr: string): Promise<WalletPu
     },
     holdings,
   };
+}
+
+interface RawRwaMarketItem {
+  id: string;
+  symbol?: string;
+  name?: string;
+  asset_type?: string;
+  tokenized_market_data?: {
+    current_price?: number;
+    price_change_percentage_24h?: number;
+  };
+}
+
+export interface TopRwaMover {
+  id: string;
+  symbol: string;
+  name: string;
+  assetType: string | null;
+  currentPriceUsd: number | null;
+  change24hPct: number;
+  mint: string | null;
+}
+
+export async function fetchTopRwaMover(env: Env): Promise<TopRwaMover | null> {
+  try {
+    const [markets, whitelist] = await Promise.all([
+      fetchCgJson<RawRwaMarketItem[]>(env, "/rwas/markets?per_page=20"),
+      getRwaWhitelist(env).catch(() => null),
+    ]);
+    if (!Array.isArray(markets) || markets.length === 0) return null;
+
+    const whitelistEntries = whitelist ? Object.values(whitelist.byMint) : [];
+    const resolveMintForMarket = (item: RawRwaMarketItem): string | null => {
+      const idLower = (item.id ?? "").trim().toLowerCase();
+      if (idLower) {
+        const byRwaId = whitelistEntries.find((e) => e.rwaId.toLowerCase() === idLower);
+        if (byRwaId) return byRwaId.mint;
+      }
+      const symLower = (item.symbol ?? "").trim().toLowerCase();
+      if (symLower && whitelist?.bySymbol[symLower]?.[0]) {
+        return whitelist.bySymbol[symLower][0].mint;
+      }
+      return null;
+    };
+
+    let bestWithMint: TopRwaMover | null = null;
+    let bestOverall: TopRwaMover | null = null;
+    for (const item of markets) {
+      const pct = item.tokenized_market_data?.price_change_percentage_24h;
+      if (typeof pct !== "number" || !Number.isFinite(pct)) continue;
+      const mint = resolveMintForMarket(item);
+      const mover: TopRwaMover = {
+        id: item.id,
+        symbol: (item.symbol ?? "").toUpperCase(),
+        name: item.name ?? item.id,
+        assetType: item.asset_type ?? null,
+        currentPriceUsd: item.tokenized_market_data?.current_price ?? null,
+        change24hPct: pct,
+        mint,
+      };
+      if (mint && (!bestWithMint || Math.abs(pct) > Math.abs(bestWithMint.change24hPct))) {
+        bestWithMint = mover;
+      }
+      if (!bestOverall || Math.abs(pct) > Math.abs(bestOverall.change24hPct)) {
+        bestOverall = mover;
+      }
+    }
+    return bestWithMint ?? bestOverall;
+  } catch {
+    return null;
+  }
+}
+
+interface RawInsightItem {
+  title?: string;
+  description?: string;
+  related_coin_ids?: string[];
+  posted_at?: string;
+}
+
+export interface CatalystInsight {
+  title: string;
+  oneLiner: string;
+  relatedCoinIds: string[];
+  postedAt: string | null;
+}
+
+export async function fetchCatalystInsight(
+  env: Env,
+  coinIds: string[],
+): Promise<CatalystInsight | null> {
+  try {
+    const list = await fetchCgJson<RawInsightItem[]>(env, "/insights?per_page=10");
+    if (!Array.isArray(list) || list.length === 0) return null;
+
+    const preferredIds = new Set([...coinIds.filter(Boolean), "solana", "wrapped-solana"]);
+    const matched =
+      list.find((item) => (item.related_coin_ids ?? []).some((id) => preferredIds.has(id))) ??
+      list[0];
+
+    const title = matched.title?.trim() ?? "";
+    const desc = matched.description?.trim() ?? "";
+    const oneLiner = desc
+      ? desc.split(/(?<=[.!?])\s+/)[0]?.slice(0, 180) || title
+      : title;
+    if (!title && !oneLiner) return null;
+
+    return {
+      title,
+      oneLiner,
+      relatedCoinIds: matched.related_coin_ids ?? [],
+      postedAt: matched.posted_at ?? null,
+    };
+  } catch {
+    return null;
+  }
 }

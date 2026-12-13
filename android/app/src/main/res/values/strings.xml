@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">SolVelt</string>
+    <string name="hce_service_description">SolVelt TapSettle NDEF Invoice Broadcaster</string>
+    <string name="hce_aid_group_description">SolVelt TapSettle Type 4 NDEF Tag</string>
+    <string name="pulse_widget_label">SolVelt Pulse</string>
+    <string name="pulse_widget_description">Live Solana portfolio balance, PnL, and top crypto &amp; RWA movers.</string>
 </resources>

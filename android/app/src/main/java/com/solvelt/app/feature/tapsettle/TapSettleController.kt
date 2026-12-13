@@ -4,19 +4,28 @@ import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solvelt.app.core.cluster.ClusterConfig
-import com.solvelt.app.core.proxy.FiatCurrency
-import com.solvelt.app.core.proxy.PosExecuteResponse
-import com.solvelt.app.core.proxy.PosQuoteRequest
-import com.solvelt.app.core.proxy.PosVerifyResponse
-import com.solvelt.app.core.proxy.ProxyApiException
-import com.solvelt.app.core.proxy.SettlementMode
-import com.solvelt.app.core.proxy.SolVeltProxyClient
-import com.solvelt.app.core.proxy.VerifyStatus
+import com.solvelt.app.core.network.FiatCurrency
+import com.solvelt.app.core.network.LiquidTokenDto
+import com.solvelt.app.core.network.PosExecuteRequestDto
+import com.solvelt.app.core.network.PosExecuteResponseDto
+import com.solvelt.app.core.network.PosQuoteRequestDto
+import com.solvelt.app.core.network.PosQuoteResponseDto
+import com.solvelt.app.core.network.RouteMode
+import com.solvelt.app.core.network.SolVeltApiClient
+import com.solvelt.app.core.network.SolVeltApiException
+import com.solvelt.app.core.network.VerifyReceiptRequestDto
+import com.solvelt.app.core.network.VerifyReceiptResponseDto
+import com.solvelt.app.core.network.VerifyReceiptStatus
 import com.solvelt.app.core.solana.SolanaPda
 import com.solvelt.app.core.solana.SolanaRpc
 import com.solvelt.app.core.solana.SplTokenTransferTx
+import com.solvelt.app.core.solana.TransferTx
 import com.solvelt.app.core.wallet.SolVeltWalletManager
+import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.tapsettle.nfc.NdefInvoiceStore
+import java.math.BigDecimal
 import java.math.BigInteger
+import java.math.RoundingMode
 import java.util.Base64
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
@@ -33,36 +42,80 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates the full TapSettle POS lifecycle:
- * `CREATED -> QUOTED -> SIGNED -> SUBMITTED -> CONFIRMED -> PAID`.
+ * Coordinates the full TapSettle Merchant & Buyer settlement lifecycle:
+ * `CREATED -> QUOTED -> SIGNED -> SUBMITTED -> CONFIRMED -> PAID` (or `UNDERPAID` / `FAILED`).
  */
 class TapSettleController(
     private val wallet: SolVeltWalletManager,
-    private val proxy: SolVeltProxyClient,
+    private val api: SolVeltApiClient,
     private val scope: CoroutineScope,
+    nfcAvailable: Boolean = false,
 ) {
-    private val _state = MutableStateFlow(TapSettleUiState())
+    private val _state = MutableStateFlow(TapSettleUiState(nfcAvailable = nfcAvailable))
     val state: StateFlow<TapSettleUiState> = _state.asStateFlow()
 
     private var activeJob: Job? = null
+    private var tokensJob: Job? = null
 
     init {
         scope.launch { refreshRatesInternal() }
-        // Switching between Devnet and Mainnet changes the USDC mint and quote route; clear open invoices.
+
+        // Switching clusters invalidates any open invoice and reloads liquid tokens on the new cluster.
         wallet.cluster
             .drop(1)
-            .onEach {
+            .onEach { newCluster ->
                 activeJob?.cancel()
+                NdefInvoiceStore.clear()
                 _state.update {
                     it.copy(
                         invoice = null,
+                        buyerTokens = emptyList(),
+                        buyerTokensError = null,
+                        nfcBroadcastActive = false,
                         isBusy = false,
                         busyLabel = null,
                         errorMessage = null,
                     )
                 }
+                val pubkey = connectedPubkeyFromWallet()
+                if (pubkey != null) {
+                    loadBuyerLiquidTokens(newCluster, pubkey)
+                }
             }
             .launchIn(scope)
+
+        // Auto-fill Merchant receiving address when wallet connects (unless user explicitly chose another mode)
+        // and prefetch buyer liquid tokens.
+        wallet.state
+            .onEach { walletState ->
+                when (walletState) {
+                    is WalletUiState.Connected -> {
+                        if (!_state.value.merchantModeUserSelected) {
+                            _state.update { it.copy(merchantMode = MerchantTargetMode.CONNECTED_WALLET) }
+                        }
+                        if (_state.value.buyerTokens.isEmpty() && !_state.value.buyerTokensLoading) {
+                            loadBuyerLiquidTokens(wallet.cluster.value, walletState.pubkey)
+                        }
+                    }
+                    WalletUiState.Disconnected -> {
+                        if (!_state.value.merchantModeUserSelected &&
+                            _state.value.merchantMode == MerchantTargetMode.CONNECTED_WALLET
+                        ) {
+                            _state.update { it.copy(merchantMode = MerchantTargetMode.DEMO_MERCHANT) }
+                        }
+                        _state.update { it.copy(buyerTokens = emptyList(), buyerTokensError = null) }
+                    }
+                    else -> Unit
+                }
+            }
+            .launchIn(scope)
+    }
+
+    fun selectMode(mode: TapSettleMode, cluster: ClusterConfig, connectedPubkey: String?) {
+        _state.update { it.copy(activeMode = mode, errorMessage = null) }
+        if (mode == TapSettleMode.BUYER && connectedPubkey != null) {
+            loadBuyerLiquidTokens(cluster, connectedPubkey)
+        }
     }
 
     fun refreshRates() {
@@ -71,7 +124,10 @@ class TapSettleController(
 
     fun selectCurrency(currency: FiatCurrency) {
         _state.update { current ->
-            val updatedAmount = if (current.amountInput.toDoubleOrNull() in listOf(5_000.0, 10_000.0, 25_000.0, 50_000.0, 5.0, 15.0, 25.0, 50.0)) {
+            val currentVal = current.amountInput.toDoubleOrNull()
+            val isAnyPreset = currentVal != null &&
+                FiatCurrency.entries.any { c -> c.presets.any { it.toDouble() == currentVal } }
+            val updatedAmount = if (isAnyPreset || current.amountInput.isBlank()) {
                 currency.presets[2].toString()
             } else {
                 current.amountInput
@@ -80,10 +136,13 @@ class TapSettleController(
         }
     }
 
-    fun updateAmountInput(raw: String) {
-        val filtered = raw.filter { it.isDigit() || it == '.' }
-        if (filtered.count { it == '.' } > 1) return
-        _state.update { it.copy(amountInput = filtered, errorMessage = null) }
+    fun onKeypadPress(key: String) {
+        _state.update { current ->
+            current.copy(
+                amountInput = TapSettleStateMachine.applyKeypadPress(current.amountInput, key),
+                errorMessage = null,
+            )
+        }
     }
 
     fun selectPresetAmount(amount: Long) {
@@ -91,11 +150,36 @@ class TapSettleController(
     }
 
     fun selectMerchantMode(mode: MerchantTargetMode) {
-        _state.update { it.copy(merchantMode = mode, errorMessage = null) }
+        _state.update {
+            it.copy(
+                merchantMode = mode,
+                merchantModeUserSelected = true,
+                errorMessage = null,
+            )
+        }
     }
 
     fun updateCustomMerchantInput(addr: String) {
-        _state.update { it.copy(customMerchantInput = addr.trim(), errorMessage = null) }
+        _state.update {
+            it.copy(
+                customMerchantInput = addr.trim(),
+                merchantMode = MerchantTargetMode.CUSTOM,
+                merchantModeUserSelected = true,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun updateManualUriInput(raw: String) {
+        _state.update { it.copy(manualUriInput = raw, errorMessage = null) }
+    }
+
+    fun updateExternalSignatureInput(raw: String) {
+        _state.update { it.copy(externalSignatureInput = raw.trim(), errorMessage = null) }
+    }
+
+    fun setQrScannerVisible(visible: Boolean) {
+        _state.update { it.copy(showQrScanner = visible, errorMessage = null) }
     }
 
     fun dismissError() {
@@ -104,9 +188,12 @@ class TapSettleController(
 
     fun resetInvoice() {
         activeJob?.cancel()
+        NdefInvoiceStore.clear()
         _state.update {
             it.copy(
                 invoice = null,
+                nfcBroadcastActive = false,
+                externalSignatureInput = "",
                 isBusy = false,
                 busyLabel = null,
                 errorMessage = null,
@@ -120,46 +207,162 @@ class TapSettleController(
         }
     }
 
-    fun selectPaymentAsset(asset: PaymentAsset, cluster: ClusterConfig, connectedPubkey: String?) {
+    fun simulateTapCheckout(cluster: ClusterConfig, connectedPubkey: String?) {
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            val invoice = _state.value.invoice ?: createInvoiceInternal(cluster, connectedPubkey) ?: return@launch
+            _state.update {
+                it.copy(
+                    activeMode = TapSettleMode.BUYER,
+                    showQrScanner = false,
+                    errorMessage = null,
+                )
+            }
+            prepareBuyerCheckoutForInvoice(invoice, cluster, connectedPubkey)
+        }
+    }
+
+    fun ingestSolanaPayUri(rawUri: String, cluster: ClusterConfig, connectedPubkey: String?) {
+        val parsed = TapSettleUri.parseSolanaPayUri(rawUri)
+        if (parsed == null) {
+            _state.update { it.copy(errorMessage = "Invalid Solana Pay URI. Expected solana:<merchant>?amount=...") }
+            return
+        }
+
+        val uriMint = parsed.splToken
+        if (uriMint != null && uriMint != cluster.usdcMint) {
+            val expectedClusterLabel = when (uriMint) {
+                ClusterConfig.DEVNET.usdcMint -> ClusterConfig.DEVNET.label
+                ClusterConfig.MAINNET.usdcMint -> ClusterConfig.MAINNET.label
+                else -> "a different token/cluster ($uriMint)"
+            }
+            _state.update {
+                it.copy(
+                    showQrScanner = false,
+                    errorMessage = "Invoice is scoped for $expectedClusterLabel. Switch the cluster toggle at the top to match.",
+                )
+            }
+            return
+        }
+
+        val amountStr = parsed.amount
+        val atomic = if (amountStr != null) TapSettleStateMachine.parseUsdcDisplayToAtomic(amountStr) else BigInteger.ZERO
+        if (atomic <= BigInteger.ZERO) {
+            _state.update {
+                it.copy(
+                    showQrScanner = false,
+                    errorMessage = "Solana Pay URI must include a positive USDC amount.",
+                )
+            }
+            return
+        }
+
+        val displayUsdc = TapSettleStateMachine.formatRawTokenAmount(atomic.toString())
+        val isSkr = TapSettleUri.isValidSkrDomain(parsed.recipient)
+        val invoiceId = parsed.memo?.takeIf { it.isNotBlank() }
+            ?: "SV-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
+
+        val canonicalUri = TapSettleUri.buildSolanaPayUri(
+            merchant = parsed.recipient,
+            usdcAmount = displayUsdc,
+            usdcMint = cluster.usdcMint,
+            label = parsed.label ?: "SolVelt Merchant",
+            memo = invoiceId,
+        )
+
+        val invoice = TapSettleInvoice(
+            invoiceId = invoiceId,
+            cluster = cluster,
+            merchantInput = parsed.recipient,
+            resolvedMerchantPubkey = if (isSkr) null else parsed.recipient,
+            skrDomain = if (isSkr) parsed.recipient else null,
+            merchantLabel = parsed.label ?: if (isSkr) parsed.recipient else "SolVelt Merchant",
+            targetUsdcDisplay = displayUsdc,
+            targetUsdcAtomic = atomic.toString(),
+            solanaPayUri = canonicalUri,
+            stage = PaymentStage.CREATED,
+            selectedInputMint = cluster.usdcMint,
+            selectedTokenSymbol = "USDC",
+            selectedTokenDecimals = TapSettleStateMachine.USDC_DECIMALS,
+        )
+
+        NdefInvoiceStore.clear()
+        _state.update {
+            it.copy(
+                activeMode = TapSettleMode.BUYER,
+                showQrScanner = false,
+                manualUriInput = rawUri,
+                invoice = invoice,
+                nfcBroadcastActive = false,
+                errorMessage = null,
+            )
+        }
+
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            prepareBuyerCheckoutForInvoice(invoice, cluster, connectedPubkey)
+        }
+    }
+
+    fun loadBuyerLiquidTokens(cluster: ClusterConfig, connectedPubkey: String?) {
+        if (connectedPubkey == null) return
+        tokensJob?.cancel()
+        tokensJob = scope.launch {
+            loadBuyerLiquidTokensInternal(cluster, connectedPubkey)
+        }
+    }
+
+    fun selectBuyerToken(token: LiquidTokenDto, cluster: ClusterConfig, connectedPubkey: String?) {
         val current = _state.value.invoice ?: return
         if (current.stage !in setOf(PaymentStage.CREATED, PaymentStage.QUOTED, PaymentStage.FAILED)) return
-        if (current.paymentAsset == asset) return
 
-        val resetToCreated = current.copy(
-            paymentAsset = asset,
+        val updated = current.copy(
             stage = PaymentStage.CREATED,
+            selectedInputMint = token.mint,
+            selectedTokenSymbol = token.symbol.ifBlank { token.name.ifBlank { token.mint.take(4) } },
+            selectedTokenDecimals = token.decimals,
             quote = null,
-            merchantPreBalanceRaw = null,
             statusMessage = null,
         )
-        _state.update { it.copy(invoice = resetToCreated, errorMessage = null) }
+        _state.update { it.copy(invoice = updated, errorMessage = null) }
         requestQuote(cluster, connectedPubkey)
     }
 
     fun switchInvoiceToDemoMerchant(cluster: ClusterConfig, connectedPubkey: String?) {
         val current = _state.value.invoice ?: return
         if (current.stage !in setOf(PaymentStage.CREATED, PaymentStage.QUOTED, PaymentStage.FAILED)) return
+
         val uri = TapSettleUri.buildSolanaPayUri(
-            merchantAddress = DEMO_MERCHANT_ADDRESS,
-            usdcAmount = current.indicativeUsdc,
+            merchant = DEMO_MERCHANT_ADDRESS,
+            usdcAmount = current.targetUsdcDisplay,
             usdcMint = cluster.usdcMint,
-            message = "Invoice ${current.invoiceId}",
+            label = "SolVelt Test Merchant",
+            memo = current.invoiceId,
         )
+        val updated = current.copy(
+            merchantInput = DEMO_MERCHANT_ADDRESS,
+            resolvedMerchantPubkey = DEMO_MERCHANT_ADDRESS,
+            skrDomain = null,
+            merchantLabel = "SolVelt Test Merchant",
+            solanaPayUri = uri,
+            stage = PaymentStage.CREATED,
+            quote = null,
+            statusMessage = null,
+        )
+        if (_state.value.nfcAvailable && _state.value.activeMode == TapSettleMode.MERCHANT) {
+            NdefInvoiceStore.setActiveUri(uri)
+        }
         _state.update {
             it.copy(
                 merchantMode = MerchantTargetMode.DEMO_MERCHANT,
-                invoice = current.copy(
-                    merchantAddress = DEMO_MERCHANT_ADDRESS,
-                    solanaPayUri = uri,
-                    stage = PaymentStage.CREATED,
-                    quote = null,
-                    merchantPreBalanceRaw = null,
-                    statusMessage = null,
-                ),
+                merchantModeUserSelected = true,
+                invoice = updated,
                 errorMessage = null,
             )
         }
-        requestQuote(cluster, connectedPubkey)
+        if (connectedPubkey != null) {
+            requestQuote(cluster, connectedPubkey)
+        }
     }
 
     fun requestQuote(cluster: ClusterConfig, connectedPubkey: String?) {
@@ -178,13 +381,67 @@ class TapSettleController(
 
     fun retryVerify(cluster: ClusterConfig) {
         val current = _state.value.invoice ?: return
-        if (current.signature == null) return
-        if (current.stage !in setOf(PaymentStage.SUBMITTED, PaymentStage.CONFIRMED, PaymentStage.FAILED)) return
+        val sig = current.signature ?: return
+        if (current.stage !in setOf(
+                PaymentStage.SUBMITTED,
+                PaymentStage.CONFIRMED,
+                PaymentStage.UNDERPAID,
+                PaymentStage.FAILED,
+            )
+        ) return
+
         activeJob?.cancel()
         activeJob = scope.launch {
-            _state.update { it.copy(isBusy = true, busyLabel = "Checking on-chain settlement…", errorMessage = null) }
+            _state.update {
+                it.copy(isBusy = true, busyLabel = "Verifying on-chain settlement…", errorMessage = null)
+            }
             try {
                 runVerificationLoop(cluster, current)
+            } finally {
+                _state.update { it.copy(isBusy = false, busyLabel = null) }
+            }
+        }
+    }
+
+    fun verifyExternalSignature(signature: String, cluster: ClusterConfig) {
+        val current = _state.value.invoice ?: return
+        val trimmedSig = signature.trim()
+        if (trimmedSig.length !in 64..96) {
+            _state.update { it.copy(errorMessage = "Enter a valid Base58 Solana transaction signature.") }
+            return
+        }
+        val merchantPubkey = current.effectiveMerchantPubkey
+        if (merchantPubkey == null) {
+            _state.update {
+                it.copy(
+                    errorMessage = "Merchant pubkey not resolved yet. Use Simulate Tap or a Base58 merchant address.",
+                )
+            }
+            return
+        }
+
+        val withSig = if (current.stage == PaymentStage.CREATED || current.stage == PaymentStage.QUOTED) {
+            current.copy(
+                stage = PaymentStage.SUBMITTED,
+                signature = trimmedSig,
+                explorerUrl = cluster.explorerTxUrl(trimmedSig),
+                statusMessage = "Checking signature on ${cluster.label}…",
+            )
+        } else {
+            current.copy(
+                signature = trimmedSig,
+                explorerUrl = cluster.explorerTxUrl(trimmedSig),
+            )
+        }
+        _state.update { it.copy(invoice = withSig, errorMessage = null) }
+
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            _state.update {
+                it.copy(isBusy = true, busyLabel = "Verifying on-chain receipt…", errorMessage = null)
+            }
+            try {
+                runVerificationLoop(cluster, withSig)
             } finally {
                 _state.update { it.copy(isBusy = false, busyLabel = null) }
             }
@@ -194,7 +451,7 @@ class TapSettleController(
     private suspend fun refreshRatesInternal(): Boolean {
         _state.update { it.copy(ratesLoading = true, ratesError = null) }
         return try {
-            val fetched = proxy.fetchFiatRates()
+            val fetched = api.fetchFiatRates()
             _state.update { it.copy(rates = fetched, ratesLoading = false, ratesError = null) }
             true
         } catch (e: CancellationException) {
@@ -203,7 +460,7 @@ class TapSettleController(
             _state.update {
                 it.copy(
                     ratesLoading = false,
-                    ratesError = e.message ?: "Could not load CoinGecko rates",
+                    ratesError = e.message ?: "Could not load CoinGecko FX rates",
                 )
             }
             false
@@ -215,22 +472,24 @@ class TapSettleController(
         connectedPubkey: String?,
     ): TapSettleInvoice? {
         val snap = _state.value
-        val merchantAddress = when (snap.merchantMode) {
-            MerchantTargetMode.DEMO_MERCHANT -> DEMO_MERCHANT_ADDRESS
+        val merchantInput = when (snap.merchantMode) {
             MerchantTargetMode.CONNECTED_WALLET -> {
                 if (connectedPubkey == null) {
                     _state.update {
-                        it.copy(errorMessage = "Connect your wallet first or choose Demo Merchant.")
+                        it.copy(errorMessage = "Connect your wallet first or switch to Test Merchant.")
                     }
                     return null
                 }
                 connectedPubkey
             }
+            MerchantTargetMode.DEMO_MERCHANT -> DEMO_MERCHANT_ADDRESS
             MerchantTargetMode.CUSTOM -> snap.customMerchantInput.trim()
         }
 
-        if (!SolanaPda.isValidSolanaAddress(merchantAddress)) {
-            _state.update { it.copy(errorMessage = "Enter a valid Solana Base58 merchant address.") }
+        if (!TapSettleUri.isValidMerchantInput(merchantInput)) {
+            _state.update {
+                it.copy(errorMessage = "Enter a valid Solana Base58 address or .skr domain (e.g. solvelt.skr).")
+            }
             return null
         }
 
@@ -242,7 +501,7 @@ class TapSettleController(
 
         var rates = snap.rates
         if (rates == null || rates.usdcRates[snap.currency] == null) {
-            _state.update { it.copy(isBusy = true, busyLabel = "Fetching CoinGecko rates…", errorMessage = null) }
+            _state.update { it.copy(isBusy = true, busyLabel = "Fetching CoinGecko FX rates…", errorMessage = null) }
             val ok = refreshRatesInternal()
             _state.update { it.copy(isBusy = false, busyLabel = null) }
             rates = _state.value.rates
@@ -251,34 +510,209 @@ class TapSettleController(
 
         val usdcRate = rates.usdcRates[snap.currency]
         if (usdcRate == null || usdcRate <= 0.0) {
-            _state.update { it.copy(errorMessage = "Missing CoinGecko USDC/${snap.currency.displayCode} rate.") }
+            _state.update {
+                it.copy(errorMessage = "Missing CoinGecko USDC/${snap.currency.displayCode} FX rate.")
+            }
             return null
         }
 
-        val indicativeUsdc = TapSettleStateMachine.computeIndicativeUsdc(fiatAmount, usdcRate)
+        val targetAtomic = TapSettleStateMachine.computeIndicativeUsdcRaw(fiatAmount, usdcRate)
+        val displayUsdc = TapSettleStateMachine.formatRawTokenAmount(targetAtomic.toString())
         val invoiceId = "SV-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
+        val isSkr = TapSettleUri.isValidSkrDomain(merchantInput)
+        val normalizedInput = if (isSkr) merchantInput.lowercase() else merchantInput
+        val merchantLabel = if (isSkr) normalizedInput else "SolVelt Merchant"
+
         val uri = TapSettleUri.buildSolanaPayUri(
-            merchantAddress = merchantAddress,
-            usdcAmount = indicativeUsdc,
+            merchant = normalizedInput,
+            usdcAmount = displayUsdc,
             usdcMint = cluster.usdcMint,
-            message = "Invoice $invoiceId",
+            label = merchantLabel,
+            memo = invoiceId,
         )
 
         val invoice = TapSettleInvoice(
             invoiceId = invoiceId,
             cluster = cluster,
-            merchantAddress = merchantAddress,
+            merchantInput = normalizedInput,
+            resolvedMerchantPubkey = if (isSkr) null else normalizedInput,
+            skrDomain = if (isSkr) normalizedInput else null,
+            merchantLabel = merchantLabel,
             fiatCurrency = snap.currency,
             fiatAmount = fiatAmount,
             fiatDisplay = TapSettleStateMachine.formatFiatAmount(snap.currency, fiatAmount),
-            indicativeUsdc = indicativeUsdc,
+            targetUsdcDisplay = displayUsdc,
+            targetUsdcAtomic = targetAtomic.toString(),
             usdcRateAtCreation = usdcRate,
             solanaPayUri = uri,
             stage = PaymentStage.CREATED,
-            paymentAsset = PaymentAsset.USDC,
+            selectedInputMint = cluster.usdcMint,
+            selectedTokenSymbol = "USDC",
+            selectedTokenDecimals = TapSettleStateMachine.USDC_DECIMALS,
         )
-        _state.update { it.copy(invoice = invoice, errorMessage = null) }
+
+        val nfcActive = if (snap.nfcAvailable) {
+            NdefInvoiceStore.setActiveUri(uri)
+            true
+        } else {
+            NdefInvoiceStore.clear()
+            false
+        }
+
+        _state.update {
+            it.copy(
+                invoice = invoice,
+                nfcBroadcastActive = nfcActive,
+                externalSignatureInput = "",
+                errorMessage = null,
+            )
+        }
         return invoice
+    }
+
+    private suspend fun prepareBuyerCheckoutForInvoice(
+        invoice: TapSettleInvoice,
+        cluster: ClusterConfig,
+        connectedPubkey: String?,
+    ) {
+        if (connectedPubkey == null) return
+
+        val tokens = loadBuyerLiquidTokensInternal(cluster, connectedPubkey)
+        val targetAtomic = invoice.targetUsdcAtomic.toBigIntegerOrNull() ?: BigInteger.ZERO
+        val usdcToken = tokens.firstOrNull { it.mint == cluster.usdcMint }
+        val usdcBalanceRaw = usdcToken?.balanceRaw?.toBigIntegerOrNull() ?: BigInteger.ZERO
+        val solToken = tokens.firstOrNull { it.mint == SolanaPda.SOL_MINT_BASE58 }
+        val solBalanceRaw = solToken?.balanceRaw?.toBigIntegerOrNull() ?: BigInteger.ZERO
+
+        // Smart default:
+        // - If buyer holds enough cluster USDC, keep USDC.
+        // - Otherwise on Devnet, if buyer holds Devnet SOL (e.g., fresh Fake Wallet judge), pick SOL_DIRECT_DEVNET.
+        // - Otherwise pick largest liquid token on Mainnet.
+        val chosen = when {
+            usdcBalanceRaw >= targetAtomic && usdcToken != null -> usdcToken
+            cluster == ClusterConfig.DEVNET && solBalanceRaw > BigInteger.ZERO && solToken != null -> solToken
+            else -> tokens.firstOrNull { (it.balanceRaw?.toBigIntegerOrNull() ?: BigInteger.ZERO) > BigInteger.ZERO }
+                ?: usdcToken
+                ?: solToken
+        }
+
+        if (chosen != null) {
+            val updated = _state.value.invoice?.copy(
+                selectedInputMint = chosen.mint,
+                selectedTokenSymbol = chosen.symbol.ifBlank { chosen.mint.take(4) },
+                selectedTokenDecimals = chosen.decimals,
+            )
+            if (updated != null) {
+                _state.update { it.copy(invoice = updated) }
+            }
+        }
+
+        requestQuoteInternal(cluster, connectedPubkey)
+    }
+
+    private suspend fun loadBuyerLiquidTokensInternal(
+        cluster: ClusterConfig,
+        walletAddr: String,
+    ): List<LiquidTokenDto> {
+        _state.update { it.copy(buyerTokensLoading = true, buyerTokensError = null) }
+        return try {
+            val res = api.fetchLiquidTokens(walletAddr, cluster)
+            _state.update {
+                it.copy(
+                    buyerTokens = res.tokens,
+                    buyerTokensLoading = false,
+                    buyerTokensError = null,
+                )
+            }
+            res.tokens
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SolVeltApiException) {
+            if (cluster == ClusterConfig.DEVNET && e.statusCode == 502) {
+                return loadDevnetLiquidTokensFallback(walletAddr)
+            }
+            _state.update {
+                it.copy(
+                    buyerTokensLoading = false,
+                    buyerTokensError = e.message ?: "Failed to load wallet tokens",
+                )
+            }
+            emptyList()
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    buyerTokensLoading = false,
+                    buyerTokensError = e.message ?: "Failed to load wallet tokens",
+                )
+            }
+            emptyList()
+        }
+    }
+
+    private suspend fun loadDevnetLiquidTokensFallback(walletAddr: String): List<LiquidTokenDto> {
+        return try {
+            val rpc = SolanaRpc(ClusterConfig.DEVNET.rpcUrl)
+            val lamports = rpc.getBalanceLamports(walletAddr)
+            val usdcRaw = rpc.getTokenBalanceRaw(walletAddr, ClusterConfig.DEVNET.usdcMint)
+            val rates = _state.value.rates ?: runCatching { api.fetchFiatRates() }.getOrNull()
+            val solUsd = rates?.solRates?.get(FiatCurrency.USD)
+            val usdcUsd = rates?.usdcRates?.get(FiatCurrency.USD)
+
+            val usdcValueUsd = usdcUsd?.let {
+                String.format(
+                    java.util.Locale.US,
+                    "%.4f",
+                    (usdcRaw.toDouble() / 1_000_000.0) * it,
+                )
+            }
+            val solValueUsd = solUsd?.let {
+                String.format(java.util.Locale.US, "%.4f", (lamports.toDouble() / 1_000_000_000.0) * it)
+            }
+
+            val tokens = listOf(
+                LiquidTokenDto(
+                    mint = ClusterConfig.DEVNET.usdcMint,
+                    tokenType = "spl",
+                    name = "USD Coin (Devnet)",
+                    symbol = "USDC",
+                    decimals = TapSettleStateMachine.USDC_DECIMALS,
+                    balance = TapSettleStateMachine.formatRawTokenAmount(usdcRaw.toString(), 6),
+                    balanceRaw = usdcRaw.toString(),
+                    priceUsd = usdcUsd?.toString(),
+                    valueUsd = usdcValueUsd,
+                    coingeckoCoinId = "usd-coin",
+                ),
+                LiquidTokenDto(
+                    mint = SolanaPda.SOL_MINT_BASE58,
+                    tokenType = "native",
+                    name = "Solana (Devnet)",
+                    symbol = "SOL",
+                    decimals = 9,
+                    balance = TapSettleStateMachine.formatRawTokenAmount(lamports.toString(), 9),
+                    balanceRaw = lamports.toString(),
+                    priceUsd = solUsd?.toString(),
+                    valueUsd = solValueUsd,
+                    coingeckoCoinId = "solana",
+                ),
+            ).sortedByDescending { it.valueUsd?.toDoubleOrNull() ?: 0.0 }
+
+            _state.update {
+                it.copy(
+                    buyerTokens = tokens,
+                    buyerTokensLoading = false,
+                    buyerTokensError = null,
+                )
+            }
+            tokens
+        } catch (fallbackErr: Exception) {
+            _state.update {
+                it.copy(
+                    buyerTokensLoading = false,
+                    buyerTokensError = fallbackErr.message ?: "Unable to fetch Devnet balances",
+                )
+            }
+            emptyList()
+        }
     }
 
     private suspend fun requestQuoteInternal(cluster: ClusterConfig, connectedPubkey: String?) {
@@ -287,60 +721,61 @@ class TapSettleController(
             _state.update { it.copy(errorMessage = "Cluster changed; create a new invoice on ${cluster.label}.") }
             return
         }
-        if (inv.paymentAsset == PaymentAsset.SOL && cluster != ClusterConfig.MAINNET) {
-            _state.update {
-                it.copy(
-                    errorMessage = "SOL → USDC swaps use Jupiter Swap V2 on Mainnet. Switch to Mainnet or select USDC.",
-                )
-            }
+        if (connectedPubkey == null) {
+            _state.update { it.copy(errorMessage = "Connect a wallet above to fetch a live settlement quote.") }
             return
         }
 
-        _state.update {
-            it.copy(
-                isBusy = true,
-                busyLabel = if (inv.paymentAsset == PaymentAsset.SOL) {
-                    "Quoting Jupiter Swap V2…"
-                } else {
-                    "Locking USDC settlement quote…"
-                },
-                errorMessage = null,
-            )
+        val busyText = when {
+            inv.selectedInputMint == cluster.usdcMint -> "Building ${cluster.label} USDC settlement…"
+            cluster == ClusterConfig.DEVNET -> "Pricing Devnet SOL Sandbox transfer…"
+            else -> "Quoting Jupiter Swap V2…"
         }
 
+        _state.update { it.copy(isBusy = true, busyLabel = busyText, errorMessage = null) }
+
         try {
-            val inputMint = if (inv.paymentAsset == PaymentAsset.SOL) {
-                SolanaPda.SOL_MINT_BASE58
+            val quote = try {
+                api.requestPosQuote(
+                    PosQuoteRequestDto(
+                        invoiceId = inv.invoiceId,
+                        taker = connectedPubkey,
+                        merchantInput = inv.merchantInput,
+                        targetUsdcAtomic = inv.targetUsdcAtomic,
+                        inputMint = inv.selectedInputMint,
+                        slippageBps = 50,
+                        cluster = cluster.proxyCluster,
+                    ),
+                )
+            } catch (e: SolVeltApiException) {
+                if (cluster == ClusterConfig.DEVNET && e.statusCode == 502) {
+                    buildDevnetQuoteFallback(inv, connectedPubkey)
+                } else {
+                    throw e
+                }
+            }
+
+            if (quote.routeMode == RouteMode.SOL_DIRECT_DEVNET) {
+                if (cluster != ClusterConfig.DEVNET || quote.outputMint != SolanaPda.SOL_MINT_BASE58) {
+                    throw IllegalStateException("Invalid SOL_DIRECT_DEVNET quote output mint.")
+                }
+            } else if (quote.outputMint != cluster.usdcMint) {
+                throw IllegalStateException("Cluster USDC mint mismatch from proxy (${quote.outputMint}).")
+            }
+
+            val updated = if (inv.stage == PaymentStage.FAILED || inv.stage == PaymentStage.UNDERPAID) {
+                TapSettleStateMachine.transition(inv, PaymentStage.QUOTED)
             } else {
-                cluster.usdcMint
-            }
-            val quote = proxy.requestPosQuote(
-                PosQuoteRequest(
-                    cluster = cluster,
-                    merchantAddress = inv.merchantAddress,
-                    payerAddress = connectedPubkey,
-                    inputMint = inputMint,
-                    fiatCurrency = inv.fiatCurrency,
-                    fiatAmount = inv.fiatAmount,
-                ),
-            )
-            if (quote.usdcMint != cluster.usdcMint) {
-                throw IllegalStateException("Cluster USDC mint mismatch from proxy (${quote.usdcMint}).")
-            }
-
-            // Use proxy pre-balance snapshot, or query cluster RPC directly if Devnet upstream blocked Worker egress.
-            val preBalanceRaw = quote.merchantPreBalanceRaw
-                ?: SolanaRpc(cluster.rpcUrl)
-                    .getTokenBalanceRaw(inv.merchantAddress, cluster.usdcMint)
-                    .toString()
-
-            val quoted = TapSettleStateMachine.transition(inv, PaymentStage.QUOTED).copy(
+                TapSettleStateMachine.transition(inv, PaymentStage.QUOTED)
+            }.copy(
+                resolvedMerchantPubkey = quote.merchantPubkey,
+                skrDomain = quote.skrDomain ?: inv.skrDomain,
                 quote = quote,
-                merchantPreBalanceRaw = preBalanceRaw,
                 statusMessage = null,
             )
+
             _state.update {
-                it.copy(invoice = quoted, isBusy = false, busyLabel = null, errorMessage = null)
+                it.copy(invoice = updated, isBusy = false, busyLabel = null, errorMessage = null)
             }
         } catch (e: CancellationException) {
             _state.update { it.copy(isBusy = false, busyLabel = null) }
@@ -356,6 +791,95 @@ class TapSettleController(
         }
     }
 
+    private suspend fun buildDevnetQuoteFallback(
+        inv: TapSettleInvoice,
+        takerPubkey: String,
+    ): PosQuoteResponseDto {
+        val merchantPubkey = inv.resolvedMerchantPubkey
+            ?: if (SolanaPda.isValidSolanaAddress(inv.merchantInput)) {
+                inv.merchantInput
+            } else {
+                throw IllegalStateException(
+                    "Proxy Devnet RPC is unavailable (502); cannot resolve ${inv.merchantInput} on fallback.",
+                )
+            }
+
+        val rpc = SolanaRpc(ClusterConfig.DEVNET.rpcUrl)
+        val blockhash = rpc.getLatestBlockhash()
+
+        return if (inv.selectedInputMint == ClusterConfig.DEVNET.usdcMint) {
+            val targetAtomic = inv.targetUsdcAtomic.toLongOrNull()
+                ?: throw IllegalStateException("Invalid USDC atomic amount")
+            val unsignedBytes = SplTokenTransferTx.buildUsdcTransfer(
+                payerBase58 = takerPubkey,
+                merchantBase58 = merchantPubkey,
+                usdcMintBase58 = ClusterConfig.DEVNET.usdcMint,
+                amountRaw = targetAtomic,
+                recentBlockhashBase58 = blockhash,
+            )
+            PosQuoteResponseDto(
+                invoiceId = inv.invoiceId,
+                cluster = "devnet",
+                routeMode = RouteMode.USDC_DIRECT,
+                taker = takerPubkey,
+                merchantInput = inv.merchantInput,
+                merchantPubkey = merchantPubkey,
+                skrDomain = inv.skrDomain,
+                inputMint = ClusterConfig.DEVNET.usdcMint,
+                outputMint = ClusterConfig.DEVNET.usdcMint,
+                inAmountAtomic = inv.targetUsdcAtomic,
+                expectedUsdcAtomic = inv.targetUsdcAtomic,
+                minGuaranteedUsdcAtomic = inv.targetUsdcAtomic,
+                unsignedTxBase64 = Base64.getEncoder().encodeToString(unsignedBytes),
+                router = "spl-token-direct",
+                priceImpactPct = 0.0,
+            )
+        } else if (inv.selectedInputMint == SolanaPda.SOL_MINT_BASE58) {
+            val rates = _state.value.rates ?: api.fetchFiatRates()
+            val solUsd = rates.solRates[FiatCurrency.USD]
+                ?: throw IllegalStateException("Missing live CoinGecko SOL/USD rate for Devnet SOL quote.")
+            val usdcUsd = rates.usdcRates[FiatCurrency.USD]
+                ?: throw IllegalStateException("Missing live CoinGecko USDC/USD rate for Devnet SOL quote.")
+            val targetUsd = BigDecimal(inv.targetUsdcAtomic)
+                .movePointLeft(TapSettleStateMachine.USDC_DECIMALS)
+                .multiply(BigDecimal.valueOf(usdcUsd))
+            val lamports = targetUsd
+                .divide(BigDecimal.valueOf(solUsd), 12, RoundingMode.HALF_UP)
+                .movePointRight(9)
+                .setScale(0, RoundingMode.CEILING)
+                .toLong()
+                .coerceAtLeast(1L)
+
+            val unsignedBytes = TransferTx.buildTransfer(
+                payer = com.funkatronics.encoders.Base58.decode(takerPubkey),
+                recipient = com.funkatronics.encoders.Base58.decode(merchantPubkey),
+                lamports = lamports,
+                recentBlockhash = com.funkatronics.encoders.Base58.decode(blockhash),
+            )
+            PosQuoteResponseDto(
+                invoiceId = inv.invoiceId,
+                cluster = "devnet",
+                routeMode = RouteMode.SOL_DIRECT_DEVNET,
+                taker = takerPubkey,
+                merchantInput = inv.merchantInput,
+                merchantPubkey = merchantPubkey,
+                skrDomain = inv.skrDomain,
+                inputMint = SolanaPda.SOL_MINT_BASE58,
+                outputMint = SolanaPda.SOL_MINT_BASE58,
+                inAmountAtomic = lamports.toString(),
+                expectedUsdcAtomic = inv.targetUsdcAtomic,
+                minGuaranteedUsdcAtomic = inv.targetUsdcAtomic,
+                minGuaranteedLamports = lamports.toString(),
+                solUsdRate = solUsd,
+                unsignedTxBase64 = Base64.getEncoder().encodeToString(unsignedBytes),
+                router = "system-sol-devnet",
+                priceImpactPct = 0.0,
+            )
+        } else {
+            throw IllegalStateException("Devnet Sandbox supports Devnet USDC or native SOL only.")
+        }
+    }
+
     private suspend fun payQuotedInvoiceInternal(
         host: ComponentActivity,
         cluster: ClusterConfig,
@@ -363,7 +887,6 @@ class TapSettleController(
     ) {
         val inv = _state.value.invoice ?: return
         val quote = inv.quote
-        val preBalanceRaw = inv.merchantPreBalanceRaw
         if (connectedPubkey == null) {
             _state.update { it.copy(errorMessage = "Connect a Solana wallet before signing.") }
             return
@@ -372,38 +895,26 @@ class TapSettleController(
             _state.update { it.copy(errorMessage = "Cluster changed; create a new invoice on ${cluster.label}.") }
             return
         }
-        if (inv.stage != PaymentStage.QUOTED || quote == null || preBalanceRaw == null) {
+        if (inv.stage != PaymentStage.QUOTED || quote == null) {
             _state.update { it.copy(errorMessage = "Get a live quote before signing.") }
             return
         }
 
+        val unsignedB64 = quote.unsignedTxBase64?.takeIf { it.isNotBlank() }
+        if (unsignedB64 == null) {
+            val detail = quote.router?.let { " (router: $it)" }.orEmpty()
+            _state.update {
+                it.copy(errorMessage = "Quote returned no executable transaction$detail. Ensure sufficient balance and refresh quote.")
+            }
+            return
+        }
+
         _state.update {
-            it.copy(isBusy = true, busyLabel = "Preparing transaction…", errorMessage = null)
+            it.copy(isBusy = true, busyLabel = "Decoding transaction…", errorMessage = null)
         }
 
         try {
-            val unsignedBytes: ByteArray = when (quote.mode) {
-                SettlementMode.DIRECT_USDC -> {
-                    val amountRaw = quote.guaranteedMinUsdcOut.toLongOrNull()
-                        ?: throw IllegalStateException("Invalid USDC quote amount: ${quote.guaranteedMinUsdcOut}")
-                    _state.update { it.copy(busyLabel = "Fetching confirmed blockhash…") }
-                    val blockhash = SolanaRpc(cluster.rpcUrl).getLatestBlockhash()
-                    SplTokenTransferTx.buildUsdcTransfer(
-                        payerBase58 = connectedPubkey,
-                        merchantBase58 = inv.merchantAddress,
-                        usdcMintBase58 = cluster.usdcMint,
-                        amountRaw = amountRaw,
-                        recentBlockhashBase58 = blockhash,
-                    )
-                }
-                SettlementMode.JUPITER_V2 -> {
-                    val txB64 = quote.transactionBase64?.takeIf { it.isNotBlank() }
-                        ?: throw IllegalStateException(
-                            "Jupiter Swap V2 could not build an executable swap transaction for this wallet. Ensure sufficient Mainnet SOL balance and retry quote.",
-                        )
-                    Base64.getDecoder().decode(txB64)
-                }
-            }
+            val unsignedBytes = Base64.getDecoder().decode(unsignedB64)
 
             _state.update { it.copy(busyLabel = "Waiting for wallet signature…") }
             val signedBytes = wallet.signTransaction(host, unsignedBytes).getOrElse { err ->
@@ -418,38 +929,34 @@ class TapSettleController(
                 return
             }
 
-            // Transition QUOTED -> SIGNED (never PAID!)
+            // Transition QUOTED -> SIGNED (never mark PAID on sign!)
             val signedInv = TapSettleStateMachine.transition(inv, PaymentStage.SIGNED)
-                .copy(statusMessage = "Signed by wallet. Submitting transaction…")
+                .copy(statusMessage = "Signed via signTransactions. Submitting via proxy…")
             _state.update {
-                it.copy(invoice = signedInv, busyLabel = "Broadcasting signed transaction…")
+                it.copy(invoice = signedInv, busyLabel = "Submitting transaction…")
             }
 
             val signedB64 = Base64.getEncoder().encodeToString(signedBytes)
-            val exec = try {
-                proxy.executePosPayment(
-                    cluster = cluster,
-                    mode = quote.mode,
-                    signedTransactionBase64 = signedB64,
-                    requestId = quote.requestId,
-                    lastValidBlockHeight = quote.lastValidBlockHeight,
+            val exec: PosExecuteResponseDto = try {
+                api.executePosPayment(
+                    PosExecuteRequestDto(
+                        signedTxBase64 = signedB64,
+                        requestId = quote.requestId,
+                        routeMode = quote.routeMode,
+                        cluster = cluster.proxyCluster,
+                    ),
                 )
-            } catch (e: ProxyApiException) {
-                // Fallback to direct Devnet RPC only if public Devnet RPC blocked Cloudflare Workers egress.
+            } catch (e: SolVeltApiException) {
                 if (cluster == ClusterConfig.DEVNET &&
-                    quote.mode == SettlementMode.DIRECT_USDC &&
+                    quote.routeMode != RouteMode.JUP_V2_EXACT_IN &&
                     e.statusCode == 502
                 ) {
                     val sig = SolanaRpc(cluster.rpcUrl).sendTransaction(signedBytes)
-                    PosExecuteResponse(
-                        status = "SUBMITTED",
-                        verifiedPaid = false,
-                        mode = quote.mode,
-                        cluster = "devnet",
+                    PosExecuteResponseDto(
                         signature = sig,
-                        slot = null,
-                        totalOutputAmount = null,
-                        message = "Submitted via Devnet RPC; verifying on-chain settlement.",
+                        explorerUrl = cluster.explorerTxUrl(sig),
+                        routeMode = quote.routeMode,
+                        cluster = "devnet",
                     )
                 } else {
                     throw e
@@ -459,11 +966,11 @@ class TapSettleController(
             // Transition SIGNED -> SUBMITTED (never PAID on execute!)
             val submittedInv = TapSettleStateMachine.transition(signedInv, PaymentStage.SUBMITTED).copy(
                 signature = exec.signature,
-                explorerUrl = cluster.explorerTxUrl(exec.signature),
-                statusMessage = "Transaction submitted. Verifying on-chain USDC arrival…",
+                explorerUrl = exec.explorerUrl.ifBlank { cluster.explorerTxUrl(exec.signature) },
+                statusMessage = "Submitted to ${cluster.label}. Polling /v1/pos/verify-receipt…",
             )
             _state.update {
-                it.copy(invoice = submittedInv, busyLabel = "Verifying on-chain USDC delta…")
+                it.copy(invoice = submittedInv, busyLabel = "Verifying on-chain balance delta…")
             }
 
             runVerificationLoop(cluster, submittedInv)
@@ -494,56 +1001,75 @@ class TapSettleController(
     private suspend fun runVerificationLoop(cluster: ClusterConfig, startingInvoice: TapSettleInvoice) {
         var current = startingInvoice
         val sig = current.signature ?: return
-        val preBalanceRaw = current.merchantPreBalanceRaw ?: return
-        val expectedMinRaw = current.quote?.guaranteedMinUsdcOut ?: return
+        val merchantPubkey = current.effectiveMerchantPubkey ?: return
+        val expectedMint = current.quote?.outputMint ?: cluster.usdcMint
+        val minExpectedAtomic = current.expectedSettlementAtomic
 
-        var confirmedIndexRetries = 0
         for (attempt in 1..MAX_VERIFY_ATTEMPTS) {
-            val verify = verifyOnce(cluster, sig, current.merchantAddress, preBalanceRaw, expectedMinRaw)
+            val verify = verifyOnce(
+                cluster = cluster,
+                signature = sig,
+                merchantPubkey = merchantPubkey,
+                expectedMint = expectedMint,
+                minExpectedAtomic = minExpectedAtomic,
+            )
 
-            if (verify.status == VerifyStatus.FAILED) {
-                current = TapSettleStateMachine.transition(current, PaymentStage.FAILED).copy(
-                    observedDeltaRaw = verify.observedDeltaRaw,
-                    observedDeltaUsdc = verify.observedDeltaUsdc,
-                    confirmationStatus = verify.confirmationStatus,
-                    statusMessage = verify.reason ?: "Transaction failed on-chain.",
-                )
-                _state.update { it.copy(invoice = current) }
-                return
-            }
-
-            if (TapSettleStateMachine.canMarkPaid(verify)) {
-                current = TapSettleStateMachine.transition(current, PaymentStage.PAID).copy(
-                    observedDeltaRaw = verify.observedDeltaRaw,
-                    observedDeltaUsdc = verify.observedDeltaUsdc,
-                    confirmationStatus = verify.confirmationStatus,
-                    statusMessage = "Verified on-chain: merchant received +${verify.observedDeltaUsdc} USDC.",
-                )
-                _state.update { it.copy(invoice = current) }
-                return
-            }
-
-            if (verify.confirmed) {
-                current = TapSettleStateMachine.transition(current, PaymentStage.CONFIRMED).copy(
-                    observedDeltaRaw = verify.observedDeltaRaw,
-                    observedDeltaUsdc = verify.observedDeltaUsdc,
-                    confirmationStatus = verify.confirmationStatus,
-                    statusMessage = verify.reason
-                        ?: "Confirmed on-chain, but merchant USDC delta (+${verify.observedDeltaUsdc}) is below target.",
-                )
-                _state.update { it.copy(invoice = current) }
-                confirmedIndexRetries++
-                if (confirmedIndexRetries >= MAX_CONFIRMED_RECHECKS) {
+            when (verify.status) {
+                VerifyReceiptStatus.PAID -> {
+                    if (TapSettleStateMachine.canMarkPaid(verify, minExpectedAtomic)) {
+                        val confirmedStep = if (current.stage == PaymentStage.SUBMITTED) {
+                            TapSettleStateMachine.transition(current, PaymentStage.CONFIRMED)
+                        } else {
+                            current
+                        }
+                        val paid = TapSettleStateMachine.transition(confirmedStep, PaymentStage.PAID).copy(
+                            verifyResult = verify,
+                            explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
+                            statusMessage = buildPaidMessage(expectedMint, verify.receivedAtomic),
+                        )
+                        NdefInvoiceStore.clear()
+                        _state.update { it.copy(invoice = paid, nfcBroadcastActive = false) }
+                        return
+                    } else {
+                        val underpaid = TapSettleStateMachine.transition(current, PaymentStage.UNDERPAID).copy(
+                            verifyResult = verify,
+                            statusMessage = "Confirmed receipt (${verify.receivedAtomic}) is below minimum expected ($minExpectedAtomic).",
+                        )
+                        _state.update { it.copy(invoice = underpaid) }
+                        return
+                    }
+                }
+                VerifyReceiptStatus.UNDERPAID -> {
+                    val confirmedStep = if (current.stage == PaymentStage.SUBMITTED) {
+                        TapSettleStateMachine.transition(current, PaymentStage.CONFIRMED)
+                    } else {
+                        current
+                    }
+                    val underpaid = TapSettleStateMachine.transition(confirmedStep, PaymentStage.UNDERPAID).copy(
+                        verifyResult = verify,
+                        explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
+                        statusMessage = "Confirmed on-chain, but balance delta is underpaid (shortfall: ${verify.shortfallAtomic} base units).",
+                    )
+                    _state.update { it.copy(invoice = underpaid) }
                     return
                 }
-            } else {
-                current = current.copy(
-                    observedDeltaRaw = verify.observedDeltaRaw,
-                    observedDeltaUsdc = verify.observedDeltaUsdc,
-                    confirmationStatus = verify.confirmationStatus,
-                    statusMessage = "Waiting for on-chain confirmation (attempt $attempt/$MAX_VERIFY_ATTEMPTS)…",
-                )
-                _state.update { it.copy(invoice = current) }
+                VerifyReceiptStatus.FAILED -> {
+                    val failed = TapSettleStateMachine.transition(current, PaymentStage.FAILED).copy(
+                        verifyResult = verify,
+                        explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
+                        statusMessage = "Transaction failed on-chain (meta.err != null).",
+                    )
+                    _state.update { it.copy(invoice = failed) }
+                    return
+                }
+                VerifyReceiptStatus.PENDING -> {
+                    current = current.copy(
+                        verifyResult = verify,
+                        explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
+                        statusMessage = "Awaiting confirmed transaction receipt ($attempt/$MAX_VERIFY_ATTEMPTS)…",
+                    )
+                    _state.update { it.copy(invoice = current) }
+                }
             }
 
             if (attempt < MAX_VERIFY_ATTEMPTS) {
@@ -556,7 +1082,7 @@ class TapSettleController(
             if (inv != null && inv.stage == PaymentStage.SUBMITTED) {
                 state.copy(
                     invoice = inv.copy(
-                        statusMessage = "Still awaiting on-chain confirmation. Tap Re-verify On-Chain shortly.",
+                        statusMessage = "Still awaiting finality. Tap Re-verify On-Chain in a few seconds.",
                     ),
                 )
             } else {
@@ -568,56 +1094,28 @@ class TapSettleController(
     private suspend fun verifyOnce(
         cluster: ClusterConfig,
         signature: String,
-        merchantAddress: String,
-        preBalanceRaw: String,
-        expectedMinUsdcRaw: String,
-    ): PosVerifyResponse {
+        merchantPubkey: String,
+        expectedMint: String,
+        minExpectedAtomic: String,
+    ): VerifyReceiptResponseDto {
         return try {
-            proxy.verifyPosPayment(
-                cluster = cluster,
-                signature = signature,
-                merchantAddress = merchantAddress,
-                merchantPreBalanceRaw = preBalanceRaw,
-                expectedMinUsdcRaw = expectedMinUsdcRaw,
-            )
-        } catch (e: ProxyApiException) {
-            if (cluster == ClusterConfig.DEVNET && e.statusCode == 502) {
-                val rpc = SolanaRpc(cluster.rpcUrl)
-                val sigStatus = rpc.getSignatureStatus(signature)
-                val currentRaw = rpc.getTokenBalanceRaw(merchantAddress, cluster.usdcMint)
-                val preBig = preBalanceRaw.toBigIntegerOrNull() ?: BigInteger.ZERO
-                val expectedBig = expectedMinUsdcRaw.toBigIntegerOrNull() ?: BigInteger.ONE
-                val currentBig = BigInteger.valueOf(currentRaw)
-                val deltaBig = currentBig.subtract(preBig)
-                val deltaFormatted = TapSettleStateMachine.formatRawTokenAmount(deltaBig.toString())
-                val deltaSufficient = deltaBig >= expectedBig
-
-                val status = when {
-                    sigStatus.error != null -> VerifyStatus.FAILED
-                    sigStatus.confirmed && deltaSufficient -> VerifyStatus.PAID
-                    sigStatus.confirmed -> VerifyStatus.CONFIRMED
-                    else -> VerifyStatus.SUBMITTED
-                }
-                PosVerifyResponse(
-                    status = status,
-                    verifiedPaid = status == VerifyStatus.PAID,
-                    confirmed = sigStatus.confirmed,
-                    confirmationStatus = sigStatus.confirmationStatus,
-                    cluster = "devnet",
-                    usdcMint = cluster.usdcMint,
+            api.verifyReceipt(
+                VerifyReceiptRequestDto(
                     signature = signature,
-                    merchantAddress = merchantAddress,
-                    merchantPreBalanceRaw = preBalanceRaw,
-                    currentBalanceRaw = currentBig.toString(),
-                    observedDeltaRaw = deltaBig.toString(),
-                    observedDeltaUsdc = deltaFormatted,
-                    expectedMinUsdcRaw = expectedMinUsdcRaw,
-                    reason = when (status) {
-                        VerifyStatus.FAILED -> "Transaction failed on-chain: ${sigStatus.error}"
-                        VerifyStatus.CONFIRMED -> "Transaction confirmed on-chain, but merchant USDC delta is below expected target."
-                        VerifyStatus.SUBMITTED -> "Transaction is not yet confirmed on-chain."
-                        VerifyStatus.PAID -> null
-                    },
+                    merchantPubkey = merchantPubkey,
+                    expectedMint = expectedMint,
+                    minExpectedAtomic = minExpectedAtomic,
+                    cluster = cluster.proxyCluster,
+                ),
+            )
+        } catch (e: SolVeltApiException) {
+            if (cluster == ClusterConfig.DEVNET && e.statusCode == 502) {
+                SolanaRpc(cluster.rpcUrl).verifyTransactionReceiptDirect(
+                    signature = signature,
+                    merchantPubkey = merchantPubkey,
+                    expectedMint = expectedMint,
+                    minExpectedAtomic = minExpectedAtomic,
+                    cluster = cluster,
                 )
             } else {
                 throw e
@@ -625,9 +1123,21 @@ class TapSettleController(
         }
     }
 
+    private fun buildPaidMessage(expectedMint: String, receivedAtomic: String): String {
+        return if (expectedMint == SolanaPda.SOL_MINT_BASE58) {
+            val sol = TapSettleStateMachine.formatRawTokenAmount(receivedAtomic, 9)
+            "Verified on-chain: merchant received +$sol SOL (Devnet Sandbox)."
+        } else {
+            val usdc = TapSettleStateMachine.formatRawTokenAmount(receivedAtomic, TapSettleStateMachine.USDC_DECIMALS)
+            "Verified on-chain: merchant received +$usdc USDC."
+        }
+    }
+
+    private fun connectedPubkeyFromWallet(): String? =
+        (wallet.state.value as? WalletUiState.Connected)?.pubkey
+
     private companion object {
         const val VERIFY_POLL_INTERVAL_MS = 2_000L
         const val MAX_VERIFY_ATTEMPTS = 15
-        const val MAX_CONFIRMED_RECHECKS = 3
     }
 }

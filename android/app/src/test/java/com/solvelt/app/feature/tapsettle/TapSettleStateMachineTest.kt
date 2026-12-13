@@ -1,9 +1,14 @@
 package com.solvelt.app.feature.tapsettle
 
 import com.solvelt.app.core.cluster.ClusterConfig
-import com.solvelt.app.core.proxy.FiatCurrency
-import com.solvelt.app.core.proxy.PosVerifyResponse
-import com.solvelt.app.core.proxy.VerifyStatus
+import com.solvelt.app.core.network.FiatCurrency
+import com.solvelt.app.core.network.VerifyReceiptResponseDto
+import com.solvelt.app.core.network.VerifyReceiptStatus
+import com.solvelt.app.core.solana.SolanaPda
+import com.solvelt.app.core.solana.SolanaRpc
+import java.math.BigInteger
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,77 +16,57 @@ import org.junit.Test
 
 class TapSettleStateMachineTest {
     private fun verifyResponse(
-        status: VerifyStatus,
-        verifiedPaid: Boolean,
-        confirmed: Boolean,
-        observedDeltaRaw: String,
-        expectedMinUsdcRaw: String = "18164909",
-    ) = PosVerifyResponse(
+        status: VerifyReceiptStatus,
+        receivedAtomic: String,
+        shortfallAtomic: String = "0",
+    ) = VerifyReceiptResponseDto(
         status = status,
-        verifiedPaid = verifiedPaid,
-        confirmed = confirmed,
-        confirmationStatus = if (confirmed) "confirmed" else null,
-        cluster = "devnet",
-        usdcMint = ClusterConfig.DEVNET.usdcMint,
-        signature = "5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW",
-        merchantAddress = DEMO_MERCHANT_ADDRESS,
-        merchantPreBalanceRaw = "10000000",
-        currentBalanceRaw = "28164909",
-        observedDeltaRaw = observedDeltaRaw,
-        observedDeltaUsdc = TapSettleStateMachine.formatRawTokenAmount(observedDeltaRaw),
-        expectedMinUsdcRaw = expectedMinUsdcRaw,
-        reason = null,
+        receivedAtomic = receivedAtomic,
+        shortfallAtomic = shortfallAtomic,
+        slot = 345000000L,
+        confirmedAt = "2026-12-13T18:00:00Z",
+        explorerUrl = "https://explorer.solana.com/tx/sig?cluster=devnet",
     )
 
     @Test
-    fun canMarkPaidRejectsUnconfirmedZeroDeltaAndPartialSettlements() {
-        // Memo-only spoof confirmed on-chain with 0 USDC balance delta -> NEVER PAID
+    fun canMarkPaidRejectsPendingUnderpaidFailedAndClientShortfall() {
+        // Pending -> NEVER PAID
         assertFalse(
             TapSettleStateMachine.canMarkPaid(
-                verifyResponse(
-                    status = VerifyStatus.CONFIRMED,
-                    verifiedPaid = false,
-                    confirmed = true,
-                    observedDeltaRaw = "0",
-                ),
+                verifyResponse(VerifyReceiptStatus.PENDING, "18164909"),
+                minExpectedAtomic = "18164909",
             ),
         )
 
-        // Unconfirmed transaction even if balance changed -> NEVER PAID
+        // Underpaid -> NEVER PAID
         assertFalse(
             TapSettleStateMachine.canMarkPaid(
-                verifyResponse(
-                    status = VerifyStatus.SUBMITTED,
-                    verifiedPaid = false,
-                    confirmed = false,
-                    observedDeltaRaw = "18164909",
-                ),
+                verifyResponse(VerifyReceiptStatus.UNDERPAID, "0", shortfallAtomic = "18164909"),
+                minExpectedAtomic = "18164909",
             ),
         )
 
-        // Partial payment below target -> NEVER PAID even if server flag lied
+        // Failed -> NEVER PAID
         assertFalse(
             TapSettleStateMachine.canMarkPaid(
-                verifyResponse(
-                    status = VerifyStatus.PAID,
-                    verifiedPaid = true,
-                    confirmed = true,
-                    observedDeltaRaw = "18164908",
-                    expectedMinUsdcRaw = "18164909",
-                ),
+                verifyResponse(VerifyReceiptStatus.FAILED, "0", shortfallAtomic = "18164909"),
+                minExpectedAtomic = "18164909",
             ),
         )
 
-        // Confirmed AND observed delta >= expected -> PAID
+        // Server claims PAID but receivedAtomic < minExpectedAtomic -> NEVER PAID
+        assertFalse(
+            TapSettleStateMachine.canMarkPaid(
+                verifyResponse(VerifyReceiptStatus.PAID, "18164908"),
+                minExpectedAtomic = "18164909",
+            ),
+        )
+
+        // Confirmed PAID and receivedAtomic >= minExpectedAtomic -> PAID
         assertTrue(
             TapSettleStateMachine.canMarkPaid(
-                verifyResponse(
-                    status = VerifyStatus.PAID,
-                    verifiedPaid = true,
-                    confirmed = true,
-                    observedDeltaRaw = "18164909",
-                    expectedMinUsdcRaw = "18164909",
-                ),
+                verifyResponse(VerifyReceiptStatus.PAID, "18164909"),
+                minExpectedAtomic = "18164909",
             ),
         )
     }
@@ -92,8 +77,8 @@ class TapSettleStateMachineTest {
         assertTrue(TapSettleStateMachine.canTransition(PaymentStage.QUOTED, PaymentStage.SIGNED))
         assertTrue(TapSettleStateMachine.canTransition(PaymentStage.SIGNED, PaymentStage.SUBMITTED))
         assertTrue(TapSettleStateMachine.canTransition(PaymentStage.SUBMITTED, PaymentStage.CONFIRMED))
-        assertTrue(TapSettleStateMachine.canTransition(PaymentStage.SUBMITTED, PaymentStage.PAID))
         assertTrue(TapSettleStateMachine.canTransition(PaymentStage.CONFIRMED, PaymentStage.PAID))
+        assertTrue(TapSettleStateMachine.canTransition(PaymentStage.CONFIRMED, PaymentStage.UNDERPAID))
 
         // Illegal shortcuts must be blocked
         assertFalse(TapSettleStateMachine.canTransition(PaymentStage.CREATED, PaymentStage.PAID))
@@ -103,11 +88,89 @@ class TapSettleStateMachineTest {
     }
 
     @Test
-    fun formatsIndicativeUsdcAndFiatExactly() {
+    fun formatsIndicativeUsdcSixCurrenciesAndKeypad() {
         assertEquals("18.164909", TapSettleStateMachine.computeIndicativeUsdc(25_000.0, 1376.28))
-        assertEquals("0.000005", TapSettleStateMachine.formatRawTokenAmount("5", 6))
-        assertEquals("18.164909", TapSettleStateMachine.formatRawTokenAmount("18164909", 6))
+        assertEquals(BigInteger("18164909"), TapSettleStateMachine.parseUsdcDisplayToAtomic("18.164909"))
         assertEquals("₦25,000", TapSettleStateMachine.formatFiatAmount(FiatCurrency.NGN, 25_000.0))
         assertEquals("$25.50", TapSettleStateMachine.formatFiatAmount(FiatCurrency.USD, 25.5))
+        assertEquals("₱1,000", TapSettleStateMachine.formatFiatAmount(FiatCurrency.PHP, 1_000.0))
+        assertEquals("RM250", TapSettleStateMachine.formatFiatAmount(FiatCurrency.MYR, 250.0))
+
+        var input = "0"
+        input = TapSettleStateMachine.applyKeypadPress(input, "2")
+        input = TapSettleStateMachine.applyKeypadPress(input, "5")
+        input = TapSettleStateMachine.applyKeypadPress(input, ".")
+        input = TapSettleStateMachine.applyKeypadPress(input, "5")
+        input = TapSettleStateMachine.applyKeypadPress(input, "9")
+        input = TapSettleStateMachine.applyKeypadPress(input, "7") // clamped to 2 decimals
+        assertEquals("25.59", input)
+        assertEquals("25.5", TapSettleStateMachine.applyKeypadPress(input, "BACKSPACE"))
+        assertEquals("", TapSettleStateMachine.applyKeypadPress(input, "CLEAR"))
+    }
+
+    @Test
+    fun evaluatesDevnetParsedTransactionBalanceDeltasAccurately() {
+        val splTx = JSONObject(
+            """
+            {
+              "slot": 310000,
+              "blockTime": 1797156800,
+              "meta": {
+                "err": null,
+                "preTokenBalances": [],
+                "postTokenBalances": [
+                  {
+                    "mint": "${ClusterConfig.DEVNET.usdcMint}",
+                    "owner": "$DEMO_MERCHANT_ADDRESS",
+                    "uiTokenAmount": { "amount": "18165000", "decimals": 6 }
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val splPaid = SolanaRpc.evaluateParsedTransactionJson(
+            tx = splTx,
+            signature = "sigSpl",
+            merchantPubkey = DEMO_MERCHANT_ADDRESS,
+            expectedMint = ClusterConfig.DEVNET.usdcMint,
+            minExpectedAtomic = "18165000",
+            cluster = ClusterConfig.DEVNET,
+        )
+        assertEquals(VerifyReceiptStatus.PAID, splPaid.status)
+        assertEquals("18165000", splPaid.receivedAtomic)
+
+        val solTx = JSONObject(
+            """
+            {
+              "slot": 310001,
+              "blockTime": 1797156810,
+              "meta": {
+                "err": null,
+                "preBalances": [500000000, 10000000],
+                "postBalances": [429995000, 80000000]
+              },
+              "transaction": {
+                "message": {
+                  "accountKeys": [
+                    { "pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU" },
+                    { "pubkey": "$DEMO_MERCHANT_ADDRESS" }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val solUnderpaid = SolanaRpc.evaluateParsedTransactionJson(
+            tx = solTx,
+            signature = "sigSol",
+            merchantPubkey = DEMO_MERCHANT_ADDRESS,
+            expectedMint = SolanaPda.SOL_MINT_BASE58,
+            minExpectedAtomic = "100000000",
+            cluster = ClusterConfig.DEVNET,
+        )
+        assertEquals(VerifyReceiptStatus.UNDERPAID, solUnderpaid.status)
+        assertEquals("70000000", solUnderpaid.receivedAtomic)
+        assertEquals("30000000", solUnderpaid.shortfallAtomic)
     }
 }

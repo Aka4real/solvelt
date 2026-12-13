@@ -24,12 +24,12 @@ enum class DataProvider(
 ) {
     CoinGecko(
         label = "Price data by CoinGecko",
-        url = "https://www.coingecko.com/",
+        url = "https://www.coingecko.com/?utm_source=solvelt&utm_medium=referral",
         hostForA11y = "coingecko.com",
     ),
     GeckoTerminal(
         label = "On-chain data provided by GeckoTerminal",
-        url = "https://www.geckoterminal.com/",
+        url = "https://www.geckoterminal.com/?utm_source=solvelt&utm_medium=referral",
         hostForA11y = "geckoterminal.com",
     ),
 }
@@ -70,6 +70,16 @@ fun CoinGeckoAttribution(modifier: Modifier = Modifier) =
 @Composable
 fun GeckoTerminalAttribution(modifier: Modifier = Modifier) =
     DataAttributionChip(DataProvider.GeckoTerminal, modifier)
+
+/** Attribution chip switching between CoinGecko spot FX and GeckoTerminal on-chain DEX data. */
+@Composable
+fun CoinGeckoAttributionChip(
+    isOnchainDex: Boolean = false,
+    modifier: Modifier = Modifier,
+) = DataAttributionChip(
+    provider = if (isOnchainDex) DataProvider.GeckoTerminal else DataProvider.CoinGecko,
+    modifier = modifier,
+)
 
 /** One chip per provider that a screen uses. */
 @Composable

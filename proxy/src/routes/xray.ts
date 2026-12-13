@@ -5,6 +5,9 @@ import type { Env } from "../types.js";
 
 export const xrayRoutes = new Hono<{ Bindings: Env }>();
 
+const XRAY_CACHE_TTL_SECONDS = 60;
+const XRAY_DISCLAIMER = "Risk Indicators (Not Financial Advice)";
+
 function isAuthorityEnabled(value: string | null | undefined): boolean {
   if (!value) return false;
   const normalized = value.trim().toLowerCase();
@@ -26,6 +29,16 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
     return c.json({ error: "Invalid Solana token mint address" }, 400);
   }
 
+  const cacheKey = `xray:solana:v2:${mint}`;
+  try {
+    const cached = await c.env.SOLVELT_KV?.get<Record<string, unknown>>(cacheKey, "json");
+    if (cached && cached.mint === mint) {
+      return c.json({ ...cached, cached: true });
+    }
+  } catch {
+    // Fall through to live CoinGecko calls.
+  }
+
   const raw = await fetchTokenXrayInputs(c.env, mint);
   const dataAttrs = raw.tokenData?.data?.attributes;
   const infoAttrs = raw.tokenInfo?.data?.attributes;
@@ -45,7 +58,7 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
   const name = infoAttrs?.name ?? dataAttrs?.name ?? null;
   const coingeckoCoinId = infoAttrs?.coingecko_coin_id ?? dataAttrs?.coingecko_coin_id ?? null;
 
-  // IMPORTANT: Check KV-cached RWA issuer whitelist BEFORE penalizing mint/freeze authority!
+  // CRITICAL: Check 6h KV-cached RWA whitelist BEFORE penalizing mint_authority or freeze_authority.
   const rwaMatch = await lookupRwaBySymbolOrMint(c.env, mint, symbol, coingeckoCoinId);
   const isVerifiedRwa = rwaMatch !== null;
 
@@ -59,19 +72,47 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
   const top10Pct = parseFiniteNumber(infoAttrs?.holders?.distribution_percentage?.top_10);
   const isNsfw = infoAttrs?.is_nsfw === true;
 
+  // Read unique_traders from top pools included in tokenData.
+  const pools = raw.tokenData?.included ?? [];
+  let maxPoolUniqueTraders24h: number | null = null;
+  let sumUniqueTraders24h = 0;
+  let sawPoolUniqueTraders = false;
+  for (const pool of pools) {
+    const u = pool.attributes?.transactions?.h24?.unique_traders;
+    if (typeof u === "number" && Number.isFinite(u)) {
+      sawPoolUniqueTraders = true;
+      sumUniqueTraders24h += u;
+      maxPoolUniqueTraders24h =
+        maxPoolUniqueTraders24h === null ? u : Math.max(maxPoolUniqueTraders24h, u);
+    }
+  }
+
+  // Analyze recent trades for anomalous activity (/trades?include_anomalous=true&per_page=100).
+  const tradeList = raw.trades?.data ?? [];
+  const totalTradesChecked = tradeList.length;
+  const anomalousTradesCount = tradeList.filter((t) => t.attributes?.is_anomalous === true).length;
+  const anomalousTradesPct =
+    totalTradesChecked > 0
+      ? Number(((anomalousTradesCount / totalTradesChecked) * 100).toFixed(1))
+      : 0;
+
   let riskScore = 0;
-  const flags: Array<{ code: string; severity: "info" | "warning" | "high"; message: string }> = [];
+  const indicators: Array<{
+    code: string;
+    severity: "info" | "warning" | "high";
+    message: string;
+  }> = [];
 
   if (isVerifiedRwa) {
-    flags.push({
+    indicators.push({
       code: "VERIFIED_RWA_ISSUER",
       severity: "info",
-      message: `Verified RWA token (${rwaMatch.issuerName}) — regulated mint/freeze controls are expected and not penalized.`,
+      message: `Verified RWA asset (${rwaMatch.issuerName}) — regulated mint and freeze authorities are exempt from rug-pull penalties.`,
     });
   } else {
     if (mintAuthorityEnabled) {
       riskScore += 30;
-      flags.push({
+      indicators.push({
         code: "MINT_AUTHORITY_ENABLED",
         severity: "high",
         message: "Token mint authority is active; additional supply can be minted.",
@@ -79,7 +120,7 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
     }
     if (freezeAuthorityEnabled) {
       riskScore += 35;
-      flags.push({
+      indicators.push({
         code: "FREEZE_AUTHORITY_ENABLED",
         severity: "high",
         message: "Token freeze authority is active; holder accounts can be frozen.",
@@ -90,14 +131,14 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
   if (reserveUsd !== null) {
     if (reserveUsd < 10_000) {
       riskScore += 25;
-      flags.push({
+      indicators.push({
         code: "CRITICAL_LOW_LIQUIDITY",
         severity: "high",
         message: `Pool liquidity is very low ($${reserveUsd.toFixed(0)}).`,
       });
     } else if (reserveUsd < 50_000) {
       riskScore += 10;
-      flags.push({
+      indicators.push({
         code: "LOW_LIQUIDITY",
         severity: "warning",
         message: `Pool liquidity is modest ($${reserveUsd.toFixed(0)}).`,
@@ -108,14 +149,14 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
   if (top10Pct !== null) {
     if (top10Pct > 50) {
       riskScore += 20;
-      flags.push({
+      indicators.push({
         code: "HIGH_HOLDER_CONCENTRATION",
         severity: "high",
         message: `Top 10 holders control ${top10Pct.toFixed(1)}% of supply.`,
       });
     } else if (top10Pct > 30) {
       riskScore += 10;
-      flags.push({
+      indicators.push({
         code: "MODERATE_HOLDER_CONCENTRATION",
         severity: "warning",
         message: `Top 10 holders control ${top10Pct.toFixed(1)}% of supply.`,
@@ -123,9 +164,36 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
     }
   }
 
+  if (totalTradesChecked > 0 && anomalousTradesCount > 0) {
+    if (anomalousTradesPct >= 15) {
+      riskScore += 20;
+      indicators.push({
+        code: "HIGH_ANOMALOUS_TRADES",
+        severity: "high",
+        message: `${anomalousTradesCount} of ${totalTradesChecked} recent trades (${anomalousTradesPct}%) were flagged as anomalous.`,
+      });
+    } else {
+      riskScore += 10;
+      indicators.push({
+        code: "ANOMALOUS_TRADES_DETECTED",
+        severity: "warning",
+        message: `${anomalousTradesCount} of ${totalTradesChecked} recent trades (${anomalousTradesPct}%) were flagged as anomalous.`,
+      });
+    }
+  }
+
+  if (!isVerifiedRwa && sawPoolUniqueTraders && (maxPoolUniqueTraders24h ?? 0) < 10) {
+    riskScore += 10;
+    indicators.push({
+      code: "LOW_UNIQUE_TRADERS_24H",
+      severity: "warning",
+      message: `Top pool had only ${maxPoolUniqueTraders24h} unique traders in the last 24 hours.`,
+    });
+  }
+
   if (!isVerifiedRwa && gtScore !== null && gtScore < 40) {
     riskScore += 15;
-    flags.push({
+    indicators.push({
       code: "LOW_GT_SCORE",
       severity: "warning",
       message: `Low GeckoTerminal score (${gtScore.toFixed(1)}/100).`,
@@ -134,25 +202,33 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
 
   if (isNsfw) {
     riskScore += 20;
-    flags.push({
+    indicators.push({
       code: "NSFW_METADATA",
       severity: "warning",
-      message: "Token flagged for NSFW name or symbol.",
+      message: "Token flagged for NSFW metadata.",
     });
   }
 
   riskScore = Math.min(100, riskScore);
-  const riskLevel = isVerifiedRwa
+  const verdict = isVerifiedRwa
     ? "VERIFIED_RWA"
     : riskScore >= 60
-      ? "HIGH"
+      ? "DANGER"
       : riskScore >= 25
-        ? "MEDIUM"
-        : "LOW";
+        ? "CAUTION"
+        : "SAFE";
 
-  return c.json({
+  const rwaAuthorityExplainer = isVerifiedRwa
+    ? `${symbol || name || "This token"} is a CoinGecko-verified Real-World Asset issued by ${rwaMatch.issuerName}. Regulated issuers retain mint and freeze authorities to back shares 1:1 with custody reserves and enforce compliance controls — these controls are expected and exempt from rug-pull penalties.`
+    : null;
+
+  const payload = {
     mint,
     network: "solana",
+    verdict,
+    riskScore,
+    disclaimer: XRAY_DISCLAIMER,
+    rwaAuthorityExplainer,
     token: {
       name,
       symbol,
@@ -168,12 +244,15 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
       marketCapUsd: dataAttrs?.market_cap_usd ?? null,
       volume24hUsd: dataAttrs?.volume_usd?.h24 ?? null,
       totalReserveInUsd: dataAttrs?.total_reserve_in_usd ?? null,
+      uniqueTraders24hTopPool: maxPoolUniqueTraders24h,
+      uniqueTraders24hTopPoolsSum: sawPoolUniqueTraders ? sumUniqueTraders24h : null,
     },
     security: {
       mintAuthority: mintAuthorityRaw,
       freezeAuthority: freezeAuthorityRaw,
       mintAuthorityEnabled,
       freezeAuthorityEnabled,
+      authoritiesExempted: isVerifiedRwa,
       isNsfw,
     },
     rwaVerification: isVerifiedRwa
@@ -183,7 +262,8 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
           issuerId: rwaMatch.issuerId,
           issuerName: rwaMatch.issuerName,
           coinId: rwaMatch.coinId,
-          rwaId: rwaMatch.rwaId ?? null,
+          rwaId: rwaMatch.rwaId,
+          rwaSymbol: rwaMatch.rwaSymbol,
           assetType: rwaMatch.assetType ?? null,
         }
       : {
@@ -193,11 +273,26 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
     holders: {
       count: infoAttrs?.holders?.count ?? null,
       distributionPercentage: infoAttrs?.holders?.distribution_percentage ?? null,
-      topHolders: raw.topHolders?.data?.attributes?.holders?.slice(0, 10) ?? null,
+      topHolders: raw.topHolders?.data?.attributes?.holders?.slice(0, 20) ?? null,
     },
-    riskScore,
-    riskLevel,
-    flags,
+    trades: {
+      totalChecked: totalTradesChecked,
+      anomalousCount: anomalousTradesCount,
+      anomalousPct: anomalousTradesPct,
+    },
+    indicators,
+    flags: indicators,
+    cached: false,
     attribution: [ATTRIBUTION.geckoterminal, ATTRIBUTION.coingecko],
-  });
+  };
+
+  try {
+    await c.env.SOLVELT_KV?.put(cacheKey, JSON.stringify(payload), {
+      expirationTtl: XRAY_CACHE_TTL_SECONDS,
+    });
+  } catch {
+    // Non-fatal.
+  }
+
+  return c.json(payload);
 });

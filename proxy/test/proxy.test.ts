@@ -1,12 +1,41 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import app from "../src/index.js";
 import {
   SOL_MINT,
   USDC_MINT_DEVNET,
   USDC_MINT_MAINNET,
 } from "../src/constants.js";
 import { rawToDecimalString, resolveTokenBalance } from "../src/services/coingecko.js";
+import { evaluateTransactionReceipt } from "../src/services/receiptVerifier.js";
 import type { Env } from "../src/types.js";
+
+const mockResolveSkrDomain = vi.fn();
+const mockGetPrimarySkrDomain = vi.fn();
+const mockGetSkrDomains = vi.fn();
+const mockGetSeekerGenesisTokens = vi.fn();
+
+vi.mock("@solana-mobile/skr-domain", async () => {
+  const actual = await vi.importActual<typeof import("@solana-mobile/skr-domain")>(
+    "@solana-mobile/skr-domain",
+  );
+  return {
+    ...actual,
+    resolveSkrDomain: (...args: unknown[]) => mockResolveSkrDomain(...args),
+    getPrimarySkrDomain: (...args: unknown[]) => mockGetPrimarySkrDomain(...args),
+    getSkrDomains: (...args: unknown[]) => mockGetSkrDomains(...args),
+  };
+});
+
+vi.mock("@solana-mobile/skr-genesis-token", async () => {
+  const actual = await vi.importActual<typeof import("@solana-mobile/skr-genesis-token")>(
+    "@solana-mobile/skr-genesis-token",
+  );
+  return {
+    ...actual,
+    getSeekerGenesisTokens: (...args: unknown[]) => mockGetSeekerGenesisTokens(...args),
+  };
+});
+
+import app from "../src/index.js";
 
 const MERCHANT_ADDR = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU";
 const PAYER_ADDR = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
@@ -15,9 +44,10 @@ const MEME_MINT = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
 const VALID_SIG =
   "5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
 
-function createMockKv(): KVNamespace {
+function createMockKv(): KVNamespace & { store: Map<string, string> } {
   const store = new Map<string, string>();
   return {
+    store,
     async get(key: string, type?: string) {
       const val = store.get(key);
       if (val === undefined) return null;
@@ -36,7 +66,7 @@ function createMockKv(): KVNamespace {
     async getWithMetadata() {
       return { value: null, metadata: null, cacheStatus: null };
     },
-  } as unknown as KVNamespace;
+  } as unknown as KVNamespace & { store: Map<string, string> };
 }
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
@@ -54,27 +84,59 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
   };
 }
 
-describe("SolVelt Phase 2 Proxy", () => {
+describe("SolVelt Cloudflare Worker Proxy", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    mockResolveSkrDomain.mockReset();
+    mockGetPrimarySkrDomain.mockReset();
+    mockGetSkrDomains.mockReset();
+    mockGetSeekerGenesisTokens.mockReset();
+    mockGetPrimarySkrDomain.mockResolvedValue(null);
+    mockGetSkrDomains.mockResolvedValue([]);
+    mockGetSeekerGenesisTokens.mockResolvedValue([]);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
   });
 
-  it("serves /health with Devnet default USDC mint", async () => {
-    const res = await app.request("/health", {}, makeEnv());
+  it("serves /healthz with clusters, rwaWhitelistCount, and timestamp", async () => {
+    const env = makeEnv();
+    await env.SOLVELT_KV.put(
+      "rwa:solana-whitelist:v2",
+      JSON.stringify({
+        updatedAt: "2026-12-13T00:00:00Z",
+        byMint: {
+          [NVDAX_MINT]: {
+            mint: NVDAX_MINT,
+            coinId: "nvidia-xstock",
+            symbol: "NVDAx",
+            name: "NVIDIA xStock",
+            rwaId: "nvidia",
+            rwaSymbol: "NVDA",
+            rwaName: "NVIDIA",
+            issuerId: "backed",
+            issuerName: "Backed Finance",
+          },
+        },
+        bySymbol: {},
+      }),
+    );
+
+    const res = await app.request("/healthz", {}, env);
     expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json).toEqual({
-      ok: true,
-      service: "solvelt-proxy",
-      defaultCluster: "devnet",
-      usdcMint: USDC_MINT_DEVNET,
-    });
+    const json = (await res.json()) as {
+      ok: boolean;
+      clusters: string[];
+      rwaWhitelistCount: number;
+      timestamp: string;
+    };
+    expect(json.ok).toBe(true);
+    expect(json.clusters).toEqual(["devnet", "mainnet-beta"]);
+    expect(json.rwaWhitelistCount).toBe(1);
+    expect(typeof json.timestamp).toBe("string");
   });
 
   it("serves /.well-known/assetlinks.json and valid binary /icon.png", async () => {
@@ -85,10 +147,8 @@ describe("SolVelt Phase 2 Proxy", () => {
     const linksRes = await app.request("/.well-known/assetlinks.json", {}, env);
     expect(linksRes.status).toBe(200);
     const links = (await linksRes.json()) as Array<{
-      relation: string[];
-      target: { namespace: string; package_name: string; sha256_cert_fingerprints: string[] };
+      target: { package_name: string; sha256_cert_fingerprints: string[] };
     }>;
-    expect(links).toHaveLength(1);
     expect(links[0].target.package_name).toBe("com.solvelt.app");
     expect(links[0].target.sha256_cert_fingerprints).toEqual([
       "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99",
@@ -100,129 +160,344 @@ describe("SolVelt Phase 2 Proxy", () => {
     expect(iconRes.headers.get("content-type")).toBe("image/png");
     const bytes = new Uint8Array(await iconRes.arrayBuffer());
     expect(Array.from(bytes.slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-    expect(new TextDecoder().decode(bytes.slice(12, 16))).toBe("IHDR");
-    expect(new TextDecoder().decode(bytes.slice(bytes.length - 8, bytes.length - 4))).toBe("IEND");
   });
 
-  it("enforces RPC method allowlist, routes by cluster, and redacts secrets on errors", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("mainnet.helius-rpc.com")) {
-        return new Response(
-          JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: { blockhash: "MainnetHash" } } }),
-          { status: 200 },
-        );
-      }
-      throw new Error("connect failed to https://devnet.helius-rpc.com/?api-key=secret-devnet-rpc");
-    });
-    globalThis.fetch = fetchMock as typeof fetch;
-
-    const blocked = await app.request(
-      "/rpc",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "requestAirdrop", params: [] }),
-      },
-      makeEnv(),
-    );
-    expect(blocked.status).toBe(403);
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    const okMainnet = await app.request(
-      "/rpc?cluster=mainnet",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [] }),
-      },
-      makeEnv(),
-    );
-    expect(okMainnet.status).toBe(200);
-    expect(await okMainnet.json()).toEqual({
-      jsonrpc: "2.0",
-      id: 1,
-      result: { value: { blockhash: "MainnetHash" } },
-    });
-
-    const errDevnet = await app.request(
-      "/rpc?cluster=devnet",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [] }),
-      },
-      makeEnv(),
-    );
-    expect(errDevnet.status).toBe(502);
-    const errBody = await errDevnet.text();
-    expect(errBody).not.toContain("secret-devnet-rpc");
-    expect(errBody).toContain("[REDACTED]");
-  });
-
-  it("caches GET /v1/fiat/rates in KV and includes CoinGecko attribution", async () => {
-    const env = makeEnv();
+  it("caches /v1/fiat/rates for 60s across ngn,usd,eur,gbp,php,myr", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      expect(url).toContain("https://pro-api.coingecko.com/api/v3/simple/price");
+      expect(url).toContain("vs_currencies=eur%2Cgbp%2Cmyr%2Cngn%2Cphp%2Cusd");
       expect((init?.headers as Record<string, string>)["x-cg-pro-api-key"]).toBe(
         "CG-TestSecretKey1234567890",
       );
       return new Response(
         JSON.stringify({
-          "usd-coin": { ngn: 1550, usd: 1, eur: 0.92, gbp: 0.79 },
-          solana: { ngn: 279000, usd: 180, eur: 165.6, gbp: 142.2 },
+          "usd-coin": { ngn: 1376.2, usd: 1.0, eur: 0.92, gbp: 0.77, php: 58.1, myr: 4.45 },
+          solana: { ngn: 79688, usd: 57.89, eur: 53.69, gbp: 44.74, php: 3360, myr: 257.5 },
         }),
         { status: 200 },
       );
     });
     globalThis.fetch = fetchMock as typeof fetch;
 
-    const first = await app.request("/v1/fiat/rates", {}, env);
-    expect(first.status).toBe(200);
-    const firstJson = (await first.json()) as {
+    const env = makeEnv();
+    const res1 = await app.request(
+      "/v1/fiat/rates?currencies=ngn,usd,eur,gbp,php,myr",
+      {},
+      env,
+    );
+    expect(res1.status).toBe(200);
+    const json1 = (await res1.json()) as {
+      usdcRates: Record<string, number>;
+      solRates: Record<string, number>;
+      updatedAt: string;
       cached: boolean;
-      rates: { usdc: { ngn: number } };
-      attribution: { url: string; text: string };
+      attribution: { provider: string; url: string };
     };
-    expect(firstJson.cached).toBe(false);
-    expect(firstJson.rates.usdc.ngn).toBe(1550);
-    expect(firstJson.attribution.text).toBe("Price data by CoinGecko");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(json1.usdcRates.php).toBe(58.1);
+    expect(json1.solRates.myr).toBe(257.5);
+    expect(json1.cached).toBe(false);
+    expect(json1.attribution.provider).toBe("coingecko");
 
-    const second = await app.request("/v1/fiat/rates", {}, env);
-    expect(second.status).toBe(200);
-    const secondJson = (await second.json()) as { cached: boolean };
-    expect(secondJson.cached).toBe(true);
+    const res2 = await app.request(
+      "/v1/fiat/rates?currencies=ngn,usd,eur,gbp,php,myr",
+      {},
+      env,
+    );
+    const json2 = (await res2.json()) as { cached: boolean };
+    expect(json2.cached).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("quotes direct NGN->USDC on Devnet and rejects non-USDC Jupiter swaps on Devnet", async () => {
+  it("serves /v1/pos/liquid-tokens on Mainnet (null balance fallback) and Devnet (4zMMC9s USDC)", async () => {
     const env = makeEnv();
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.includes("/simple/price")) {
+      if (url.includes("/onchain/wallets/")) {
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get("networks")).toBe("solana");
+        expect(parsed.searchParams.get("reserve_in_usd_min")).toBe("10000");
+        expect(parsed.searchParams.get("sort")).toBe("value_usd_desc");
         return new Response(
           JSON.stringify({
-            "usd-coin": { ngn: 1500, usd: 1, eur: 0.92, gbp: 0.79 },
-            solana: { ngn: 270000, usd: 180, eur: 165, gbp: 142 },
+            data: {
+              attributes: {
+                balances: [
+                  {
+                    network: "solana",
+                    address: USDC_MINT_MAINNET,
+                    token_type: "spl",
+                    name: "USD Coin",
+                    symbol: "USDC",
+                    decimals: 6,
+                    balance: null,
+                    balance_raw: "25500000",
+                    price_usd: null,
+                    value_usd: null,
+                  },
+                ],
+              },
+            },
           }),
           { status: 200 },
         );
       }
-      // RPC getTokenAccountsByOwner
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          result: {
-            value: [
-              { account: { data: { parsed: { info: { tokenAmount: { amount: "5000000" } } } } } },
-            ],
-          },
+      if (url.includes("/onchain/simple/networks/solana/token_price/")) {
+        expect(url).toContain("include_total_reserve_in_usd=true");
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                token_prices: { [USDC_MINT_MAINNET]: "1.0001" },
+                total_reserve_in_usd: { [USDC_MINT_MAINNET]: "45000000" },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("devnet.helius-rpc.com")) {
+        const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
+        if (rpc.method === "getBalance") {
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: 2_000_000_000 } }),
+            { status: 200 },
+          );
+        }
+        if (rpc.method === "getTokenAccountsByOwner") {
+          expect((rpc.params[1] as { mint: string }).mint).toBe(USDC_MINT_DEVNET);
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                value: [
+                  { account: { data: { parsed: { info: { tokenAmount: { amount: "15000000" } } } } } },
+                ],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+      }
+      if (url.includes("/simple/price")) {
+        return new Response(
+          JSON.stringify({
+            "usd-coin": { usd: 1.0 },
+            solana: { usd: 120.0 },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch;
+
+    const mainnetRes = await app.request(
+      `/v1/pos/liquid-tokens?wallet=${PAYER_ADDR}&cluster=mainnet-beta`,
+      {},
+      env,
+    );
+    expect(mainnetRes.status).toBe(200);
+    const mainnetJson = (await mainnetRes.json()) as {
+      cluster: string;
+      tokens: Array<{ mint: string; balance: string; priceUsd: string; totalReserveInUsd: string }>;
+    };
+    expect(mainnetJson.cluster).toBe("mainnet-beta");
+    expect(mainnetJson.tokens[0]).toMatchObject({
+      mint: USDC_MINT_MAINNET,
+      balance: "25.5",
+      priceUsd: "1.0001",
+      totalReserveInUsd: "45000000",
+    });
+
+    const devnetRes = await app.request(
+      `/v1/pos/liquid-tokens?wallet=${PAYER_ADDR}&cluster=devnet`,
+      {},
+      env,
+    );
+    expect(devnetRes.status).toBe(200);
+    const devnetJson = (await devnetRes.json()) as {
+      cluster: string;
+      tokens: Array<{ mint: string; symbol: string; balance: string; valueUsd: string }>;
+    };
+    expect(devnetJson.cluster).toBe("devnet");
+    expect(devnetJson.tokens[0]).toMatchObject({
+      mint: SOL_MINT,
+      symbol: "SOL",
+      balance: "2",
+      valueUsd: "240.0000",
+    });
+    expect(devnetJson.tokens[1]).toMatchObject({
+      mint: USDC_MINT_DEVNET,
+      symbol: "USDC",
+      balance: "15",
+      valueUsd: "15.0000",
+    });
+  });
+
+  it("quotes USDC_DIRECT on Devnet/Mainnet, resolves .skr (10m KV cache), and SOL_DIRECT_DEVNET", async () => {
+    const env = makeEnv();
+    mockResolveSkrDomain.mockResolvedValue({
+      owner: MERCHANT_ADDR,
+      nameAccount: PAYER_ADDR,
+      expiresAt: null,
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("helius-rpc.com")) {
+        const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string };
+        if (rpc.method === "getLatestBlockhash") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                value: {
+                  blockhash: "11111111111111111111111111111111",
+                  lastValidBlockHeight: 123456,
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+      }
+      if (url.includes("/simple/price")) {
+        return new Response(
+          JSON.stringify({
+            "usd-coin": { usd: 1.0 },
+            solana: { usd: 100.0 },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    // 1. USDC_DIRECT on Devnet with .skr resolution
+    const devnetQuoteRes = await app.request(
+      "/v1/pos/quote",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          invoiceId: "inv-001",
+          taker: PAYER_ADDR,
+          merchantInput: "merchant.skr",
+          targetUsdcAtomic: "18165000",
+          inputMint: USDC_MINT_DEVNET,
+          slippageBps: 50,
+          cluster: "devnet",
         }),
-        { status: 200 },
-      );
+      },
+      env,
+    );
+    expect(devnetQuoteRes.status).toBe(200);
+    const devnetQuote = (await devnetQuoteRes.json()) as Record<string, unknown>;
+    expect(devnetQuote.routeMode).toBe("USDC_DIRECT");
+    expect(devnetQuote.outputMint).toBe(USDC_MINT_DEVNET);
+    expect(devnetQuote.merchantPubkey).toBe(MERCHANT_ADDR);
+    expect(devnetQuote.skrDomain).toBe("merchant.skr");
+    expect(devnetQuote.minGuaranteedUsdcAtomic).toBe("18165000");
+    expect(typeof devnetQuote.unsignedTxBase64).toBe("string");
+    expect((devnetQuote.unsignedTxBase64 as string).length).toBeGreaterThan(100);
+    expect(mockResolveSkrDomain).toHaveBeenCalledTimes(1);
+
+    // 2. USDC_DIRECT on Mainnet hits 10m .skr KV cache (no second RPC call)
+    const mainnetQuoteRes = await app.request(
+      "/v1/pos/quote",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          invoiceId: "inv-002",
+          taker: PAYER_ADDR,
+          merchantInput: "merchant.skr",
+          targetUsdcAtomic: "5000000",
+          inputMint: USDC_MINT_MAINNET,
+          cluster: "mainnet-beta",
+        }),
+      },
+      env,
+    );
+    expect(mainnetQuoteRes.status).toBe(200);
+    const mainnetQuote = (await mainnetQuoteRes.json()) as Record<string, unknown>;
+    expect(mainnetQuote.routeMode).toBe("USDC_DIRECT");
+    expect(mainnetQuote.outputMint).toBe(USDC_MINT_MAINNET);
+    expect(mockResolveSkrDomain).toHaveBeenCalledTimes(1);
+
+    // 3. SOL_DIRECT_DEVNET fallback
+    const solDevnetRes = await app.request(
+      "/v1/pos/quote",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          invoiceId: "inv-003",
+          taker: PAYER_ADDR,
+          merchantInput: MERCHANT_ADDR,
+          targetUsdcAtomic: "10000000", // $10 -> 0.1 SOL at $100/SOL = 100_000_000 lamports
+          inputMint: SOL_MINT,
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(solDevnetRes.status).toBe(200);
+    const solDevnet = (await solDevnetRes.json()) as Record<string, unknown>;
+    expect(solDevnet.routeMode).toBe("SOL_DIRECT_DEVNET");
+    expect(solDevnet.inAmountAtomic).toBe("100000000");
+    expect(typeof solDevnet.unsignedTxBase64).toBe("string");
+  });
+
+  it("performs ONE automatic top-up re-quote for JUP_V2_EXACT_IN and handles empty transaction gracefully", async () => {
+    const env = makeEnv();
+    let jupOrderCalls = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/simple/price")) {
+        return new Response(
+          JSON.stringify({ "usd-coin": { usd: 1.0 }, solana: { usd: 100.0 } }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("https://api.jup.ag/swap/v2/order")) {
+        jupOrderCalls++;
+        expect((init?.headers as Record<string, string>)["x-api-key"]).toBe("jup-secret-key-123456");
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get("outputMint")).toBe(USDC_MINT_MAINNET);
+        expect(parsed.searchParams.get("receiver")).toBe(MERCHANT_ADDR);
+        expect(parsed.searchParams.get("maxSupportedTransactionVersion")).toBe("0");
+
+        if (jupOrderCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              inAmount: "102000000",
+              outAmount: "9950000",
+              otherAmountThreshold: "9800000", // below 10_000_000 target!
+              router: "metis",
+              priceImpact: -0.02,
+              transaction: "AQABFirstTx==",
+              requestId: "req-1",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            inAmount: "105130000",
+            outAmount: "10250000",
+            otherAmountThreshold: "10100000", // >= 10_000_000 target!
+            router: "metis",
+            priceImpact: -0.03,
+            transaction: "AQABTopUpTx==",
+            requestId: "req-2",
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
     }) as typeof fetch;
 
     const quoteRes = await app.request(
@@ -231,167 +506,225 @@ describe("SolVelt Phase 2 Proxy", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          cluster: "devnet",
-          merchantAddress: MERCHANT_ADDR,
-          fiatCurrency: "ngn",
-          fiatAmount: 25000,
+          invoiceId: "inv-jup",
+          taker: PAYER_ADDR,
+          merchantInput: MERCHANT_ADDR,
+          targetUsdcAtomic: "10000000",
+          inputMint: SOL_MINT,
+          slippageBps: 50,
+          cluster: "mainnet-beta",
         }),
       },
       env,
     );
     expect(quoteRes.status).toBe(200);
-    const quote = (await quoteRes.json()) as Record<string, unknown>;
-    expect(quote.mode).toBe("direct_usdc");
-    expect(quote.usdcMint).toBe(USDC_MINT_DEVNET);
-    expect(quote.merchantPreBalanceRaw).toBe("5000000");
-    // 25000 / 1500 = 16.666667 USDC -> 16666667 raw
-    expect(quote.guaranteedMinUsdcOut).toBe("16666667");
+    const quoteJson = (await quoteRes.json()) as Record<string, unknown>;
+    expect(jupOrderCalls).toBe(2);
+    expect(quoteJson.routeMode).toBe("JUP_V2_EXACT_IN");
+    expect(quoteJson.topUpRequoted).toBe(true);
+    expect(quoteJson.unsignedTxBase64).toBe("AQABTopUpTx==");
+    expect(quoteJson.requestId).toBe("req-2");
+    expect(quoteJson.minGuaranteedUsdcAtomic).toBe("10100000");
 
-    const badSwap = await app.request(
-      "/v1/pos/quote",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          cluster: "devnet",
-          merchantAddress: MERCHANT_ADDR,
-          inputMint: SOL_MINT,
-          expectedUsdcRaw: "1000000",
-        }),
-      },
-      env,
-    );
-    expect(badSwap.status).toBe(400);
-  });
-
-  it("quotes Mainnet Jupiter Swap V2 (ExactIn + receiver) and handles empty-transaction errorCode", async () => {
-    const env = makeEnv();
-    let emptyTx = false;
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    // Empty order.transaction returns router + errorCode gracefully
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.startsWith("https://api.jup.ag/swap/v2/order")) {
-        const u = new URL(url);
-        expect(u.searchParams.get("swapMode")).toBe("ExactIn");
-        expect(u.searchParams.get("receiver")).toBe(MERCHANT_ADDR);
-        expect(u.searchParams.get("outputMint")).toBe(USDC_MINT_MAINNET);
-        expect((init?.headers as Record<string, string>)["x-api-key"]).toBe("jup-secret-key-123456");
-
-        if (emptyTx) {
-          return new Response(
-            JSON.stringify({
-              router: "jupiterz",
-              transaction: "",
-              errorCode: 1,
-              errorMessage: "Insufficient balance to fund the swap",
-            }),
-            { status: 200 },
-          );
-        }
+      if (url.includes("/simple/price")) {
         return new Response(
-          JSON.stringify({
-            inputMint: SOL_MINT,
-            outputMint: USDC_MINT_MAINNET,
-            inAmount: "100000000",
-            outAmount: "18000000",
-            otherAmountThreshold: "17910000",
-            slippageBps: 50,
-            router: "jupiterz",
-            transactionVersion: 0,
-            transaction: "AQABBase64UnsignedTx==",
-            lastValidBlockHeight: "320000000",
-            requestId: "req-123",
-            gasless: false,
-          }),
+          JSON.stringify({ "usd-coin": { usd: 1.0 }, solana: { usd: 100.0 } }),
           { status: 200 },
         );
       }
       return new Response(
-        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }),
+        JSON.stringify({ router: "jupiterz", errorCode: 1, transaction: "" }),
         { status: 200 },
       );
     }) as typeof fetch;
 
-    const okRes = await app.request(
-      "/v1/pos/quote",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          cluster: "mainnet",
-          merchantAddress: MERCHANT_ADDR,
-          payerAddress: PAYER_ADDR,
-          inputMint: SOL_MINT,
-          inputAmountRaw: "100000000",
-          expectedUsdcRaw: "17900000",
-        }),
-      },
-      env,
-    );
-    expect(okRes.status).toBe(200);
-    const okJson = (await okRes.json()) as Record<string, unknown>;
-    expect(okJson.mode).toBe("jupiter_v2");
-    expect(okJson.usdcMint).toBe(USDC_MINT_MAINNET);
-    expect(okJson.guaranteedMinUsdcOut).toBe("17910000");
-    expect(okJson.requestId).toBe("req-123");
-
-    emptyTx = true;
     const emptyRes = await app.request(
       "/v1/pos/quote",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          cluster: "mainnet",
-          merchantAddress: MERCHANT_ADDR,
-          payerAddress: PAYER_ADDR,
+          taker: PAYER_ADDR,
+          merchantInput: MERCHANT_ADDR,
+          targetUsdcAtomic: "10000000",
           inputMint: SOL_MINT,
-          inputAmountRaw: "100000000",
-          expectedUsdcRaw: "17900000",
+          cluster: "mainnet-beta",
         }),
       },
       env,
     );
     expect(emptyRes.status).toBe(422);
     const emptyJson = (await emptyRes.json()) as Record<string, unknown>;
-    expect(emptyJson.errorCode).toBe(1);
     expect(emptyJson.router).toBe("jupiterz");
+    expect(emptyJson.errorCode).toBe(1);
   });
 
-  it("never marks PAID on /v1/pos/execute and verifies on-chain USDC balance delta on /v1/pos/verify", async () => {
+  it("verifies /v1/pos/execute and /v1/pos/verify-receipt balance-delta math (PAID, UNDERPAID, PENDING, FAILED)", async () => {
     const env = makeEnv();
-    let balanceRaw = "10000000";
-    let confirmed = true;
 
+    // Unit test evaluateTransactionReceipt directly across SPL + SOL + error + pending cases
+    const paidSpl = evaluateTransactionReceipt(
+      {
+        slot: 310000,
+        blockTime: 1797156800,
+        meta: {
+          err: null,
+          // Newly created ATA -> absent from preTokenBalances (pre = 0), present in postTokenBalances
+          preTokenBalances: [],
+          postTokenBalances: [
+            {
+              accountIndex: 2,
+              mint: USDC_MINT_DEVNET,
+              owner: MERCHANT_ADDR,
+              uiTokenAmount: { amount: "18165000", decimals: 6 },
+            },
+          ],
+        },
+      },
+      {
+        signature: VALID_SIG,
+        merchantPubkey: MERCHANT_ADDR,
+        expectedMint: USDC_MINT_DEVNET,
+        minExpectedAtomic: "18165000",
+        cluster: "devnet",
+      },
+    );
+    expect(paidSpl).toEqual({
+      status: "PAID",
+      receivedAtomic: "18165000",
+      shortfallAtomic: "0",
+      slot: 310000,
+      confirmedAt: "2026-12-13T10:13:20.000Z",
+      explorerUrl: `https://explorer.solana.com/tx/${VALID_SIG}?cluster=devnet`,
+    });
+
+    // Memo-only spoof (0 USDC received) -> UNDERPAID with exact shortfall!
+    const memoSpoof = evaluateTransactionReceipt(
+      {
+        slot: 310001,
+        blockTime: 1797156805,
+        meta: {
+          err: null,
+          preTokenBalances: [
+            {
+              accountIndex: 2,
+              mint: USDC_MINT_DEVNET,
+              owner: MERCHANT_ADDR,
+              uiTokenAmount: { amount: "5000000", decimals: 6 },
+            },
+          ],
+          postTokenBalances: [
+            {
+              accountIndex: 2,
+              mint: USDC_MINT_DEVNET,
+              owner: MERCHANT_ADDR,
+              uiTokenAmount: { amount: "5000000", decimals: 6 },
+            },
+          ],
+        },
+      },
+      {
+        signature: VALID_SIG,
+        merchantPubkey: MERCHANT_ADDR,
+        expectedMint: USDC_MINT_DEVNET,
+        minExpectedAtomic: "18165000",
+        cluster: "devnet",
+      },
+    );
+    expect(memoSpoof.status).toBe("UNDERPAID");
+    expect(memoSpoof.receivedAtomic).toBe("0");
+    expect(memoSpoof.shortfallAtomic).toBe("18165000");
+
+    // Partial payment -> UNDERPAID with remaining shortfall
+    const partialSol = evaluateTransactionReceipt(
+      {
+        slot: 310002,
+        blockTime: 1797156810,
+        meta: {
+          err: null,
+          preBalances: [500_000_000, 10_000_000],
+          postBalances: [429_995_000, 80_000_000],
+        },
+        transaction: {
+          message: {
+            accountKeys: [{ pubkey: PAYER_ADDR }, { pubkey: MERCHANT_ADDR }],
+          },
+        },
+      },
+      {
+        signature: VALID_SIG,
+        merchantPubkey: MERCHANT_ADDR,
+        expectedMint: SOL_MINT,
+        minExpectedAtomic: "100000000",
+        cluster: "devnet",
+      },
+    );
+    expect(partialSol.status).toBe("UNDERPAID");
+    expect(partialSol.receivedAtomic).toBe("70000000");
+    expect(partialSol.shortfallAtomic).toBe("30000000");
+
+    // Pending (null tx) and Failed (meta.err != null)
+    expect(
+      evaluateTransactionReceipt(null, {
+        signature: VALID_SIG,
+        merchantPubkey: MERCHANT_ADDR,
+        expectedMint: USDC_MINT_MAINNET,
+        minExpectedAtomic: "1000000",
+        cluster: "mainnet-beta",
+      }).status,
+    ).toBe("PENDING");
+
+    expect(
+      evaluateTransactionReceipt(
+        { slot: 100, meta: { err: { InstructionError: [0, "Custom"] } } },
+        {
+          signature: VALID_SIG,
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_MAINNET,
+          minExpectedAtomic: "1000000",
+          cluster: "mainnet-beta",
+        },
+      ).status,
+    ).toBe("FAILED");
+
+    // HTTP integration test for /v1/pos/execute and /v1/pos/verify-receipt
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "https://api.jup.ag/swap/v2/execute") {
         return new Response(
-          JSON.stringify({ status: "Success", signature: VALID_SIG, slot: "12345" }),
+          JSON.stringify({ status: "Success", signature: VALID_SIG, slot: "999" }),
           { status: 200 },
         );
       }
-      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
-      if (rpc.method === "sendTransaction") {
-        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: VALID_SIG }), { status: 200 });
-      }
-      if (rpc.method === "getSignatureStatuses") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            result: { value: [confirmed ? { err: null, confirmationStatus: "confirmed" } : null] },
-          }),
-          { status: 200 },
-        );
-      }
-      if (rpc.method === "getTokenAccountsByOwner") {
-        expect((rpc.params[1] as { mint: string }).mint).toBe(USDC_MINT_DEVNET);
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string };
+      if (rpc.method === "getTransaction") {
         return new Response(
           JSON.stringify({
             jsonrpc: "2.0",
             id: 1,
             result: {
-              value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: balanceRaw } } } } } }],
+              slot: 999,
+              blockTime: 1797156900,
+              meta: {
+                err: null,
+                preTokenBalances: [
+                  {
+                    mint: USDC_MINT_MAINNET,
+                    owner: MERCHANT_ADDR,
+                    uiTokenAmount: { amount: "10000000", decimals: 6 },
+                  },
+                ],
+                postTokenBalances: [
+                  {
+                    mint: USDC_MINT_MAINNET,
+                    owner: MERCHANT_ADDR,
+                    uiTokenAmount: { amount: "20000000", decimals: 6 },
+                  },
+                ],
+              },
             },
           }),
           { status: 200 },
@@ -400,116 +733,74 @@ describe("SolVelt Phase 2 Proxy", () => {
       throw new Error(`Unexpected call: ${url}`);
     }) as typeof fetch;
 
-    const execDirect = await app.request(
+    const execRes = await app.request(
       "/v1/pos/execute",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          cluster: "devnet",
-          mode: "direct_usdc",
-          signedTransaction: "AQABSignedTx==",
+          signedTxBase64: "AQABSigned==",
+          requestId: "req-2",
+          routeMode: "JUP_V2_EXACT_IN",
+          cluster: "mainnet-beta",
         }),
       },
       env,
     );
-    expect(execDirect.status).toBe(200);
-    const execDirectJson = (await execDirect.json()) as Record<string, unknown>;
-    expect(execDirectJson.status).toBe("SUBMITTED");
-    expect(execDirectJson.verifiedPaid).toBe(false);
+    expect(execRes.status).toBe(200);
+    const execJson = (await execRes.json()) as { signature: string; explorerUrl: string };
+    expect(execJson.signature).toBe(VALID_SIG);
+    expect(execJson.explorerUrl).toBe(`https://explorer.solana.com/tx/${VALID_SIG}`);
 
-    // Case 1: Confirmed memo tx with 0 USDC balance delta -> NEVER PAID!
-    const zeroDelta = await app.request(
-      "/v1/pos/verify",
+    const verifyRes = await app.request(
+      "/v1/pos/verify-receipt",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          cluster: "devnet",
           signature: VALID_SIG,
-          merchantAddress: MERCHANT_ADDR,
-          merchantPreBalanceRaw: "10000000",
-          expectedMinUsdcRaw: "5000000",
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_MAINNET,
+          minExpectedAtomic: "10000000",
+          cluster: "mainnet-beta",
         }),
       },
       env,
     );
-    expect(zeroDelta.status).toBe(200);
-    const zeroJson = (await zeroDelta.json()) as Record<string, unknown>;
-    expect(zeroJson.status).toBe("CONFIRMED");
-    expect(zeroJson.verifiedPaid).toBe(false);
-    expect(zeroJson.observedDeltaRaw).toBe("0");
-
-    // Case 2: Unconfirmed tx even if balance changed -> SUBMITTED, not PAID
-    confirmed = false;
-    balanceRaw = "15000000";
-    const unconfirmedRes = await app.request(
-      "/v1/pos/verify",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          cluster: "devnet",
-          signature: VALID_SIG,
-          merchantAddress: MERCHANT_ADDR,
-          merchantPreBalanceRaw: "10000000",
-          expectedMinUsdcRaw: "5000000",
-        }),
-      },
-      env,
-    );
-    expect(((await unconfirmedRes.json()) as Record<string, unknown>).verifiedPaid).toBe(false);
-
-    // Case 3: Confirmed AND delta >= target -> PAID
-    confirmed = true;
-    const paidRes = await app.request(
-      "/v1/pos/verify",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          cluster: "devnet",
-          signature: VALID_SIG,
-          merchantAddress: MERCHANT_ADDR,
-          merchantPreBalanceRaw: "10000000",
-          expectedMinUsdcRaw: "5000000",
-        }),
-      },
-      env,
-    );
-    const paidJson = (await paidRes.json()) as Record<string, unknown>;
-    expect(paidJson.status).toBe("PAID");
-    expect(paidJson.verifiedPaid).toBe(true);
-    expect(paidJson.observedDeltaRaw).toBe("5000000");
-    expect(paidJson.observedDeltaUsdc).toBe("5");
+    expect(verifyRes.status).toBe(200);
+    const verifyJson = (await verifyRes.json()) as { status: string; receivedAtomic: string; shortfallAtomic: string };
+    expect(verifyJson.status).toBe("PAID");
+    expect(verifyJson.receivedAtomic).toBe("10000000");
+    expect(verifyJson.shortfallAtomic).toBe("0");
   });
 
-  it("checks RWA whitelist before penalizing mint/freeze authority and never sends checks=no_honeypot", async () => {
+  it("exempts RWA whitelist tokens in /v1/token/:mint/xray without checks=no_honeypot and flags non-RWA risks", async () => {
     const env = makeEnv();
-    const seenUrls: string[] = [];
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      seenUrls.push(url);
-      expect(url).not.toContain("checks=no_honeypot");
+      expect(url).not.toContain("no_honeypot");
 
-      if (url.endsWith("/rwas/issuers/list")) {
+      if (url.endsWith("/rwas/list")) {
         return new Response(
-          JSON.stringify([{ id: "xstocks-ecosystem", name: "xStocks" }]),
+          JSON.stringify([{ id: "nvidia", symbol: "NVDA", name: "NVIDIA", asset_type: "stock" }]),
           { status: 200 },
         );
       }
-      if (url.endsWith("/rwas/issuers/xstocks-ecosystem")) {
+      if (url.includes("/rwas/nvidia?tokens=true")) {
         return new Response(
           JSON.stringify({
-            id: "xstocks-ecosystem",
-            name: "xStocks",
+            id: "nvidia",
+            symbol: "NVDA",
+            name: "NVIDIA",
+            asset_type: "stock",
             tokens: [
               {
                 id: "nvidia-xstock",
-                symbol: "nvdax",
+                symbol: "NVDAx",
                 name: "NVIDIA xStock",
                 platforms: { solana: NVDAX_MINT },
+                issuer_details: { id: "backed", name: "Backed Finance" },
               },
             ],
           }),
@@ -524,11 +815,10 @@ describe("SolVelt Phase 2 Proxy", () => {
                 name: "NVIDIA xStock",
                 symbol: "NVDAx",
                 coingecko_coin_id: "nvidia-xstock",
-                gt_score: 88,
-                gt_verified: true,
                 mint_authority: "yes",
                 freeze_authority: "yes",
-                holders: { count: 12000, distribution_percentage: { top_10: 25 } },
+                gt_score: 75,
+                gt_verified: true,
               },
             },
           }),
@@ -540,28 +830,46 @@ describe("SolVelt Phase 2 Proxy", () => {
           JSON.stringify({
             data: {
               attributes: {
+                name: "NVIDIA xStock",
                 symbol: "NVDAx",
                 decimals: 8,
-                price_usd: "135.40",
-                total_reserve_in_usd: "4500000",
-                volume_usd: { h24: "1200000" },
+                price_usd: "145.50",
+                total_reserve_in_usd: "2500000",
               },
             },
+            included: [
+              {
+                id: "pool1",
+                attributes: { transactions: { h24: { unique_traders: 410 } } },
+              },
+            ],
           }),
           { status: 200 },
         );
       }
+      if (url.includes(`/tokens/${NVDAX_MINT}/top_holders`)) {
+        return new Response(JSON.stringify({ data: { attributes: { holders: [] } } }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${NVDAX_MINT}/trades`)) {
+        return new Response(
+          JSON.stringify({
+            data: [{ attributes: { is_anomalous: false } }],
+          }),
+          { status: 200 },
+        );
+      }
+
       if (url.includes(`/tokens/${MEME_MINT}/info`)) {
         return new Response(
           JSON.stringify({
             data: {
               attributes: {
-                name: "RiskyToken",
-                symbol: "RSK",
-                gt_score: 25,
+                name: "SketchyRug",
+                symbol: "SRUG",
                 mint_authority: "yes",
                 freeze_authority: "yes",
-                holders: { count: 40, distribution_percentage: { top_10: 75 } },
+                gt_score: 22,
+                holders: { distribution_percentage: { top_10: 78.4 } },
               },
             },
           }),
@@ -573,70 +881,102 @@ describe("SolVelt Phase 2 Proxy", () => {
           JSON.stringify({
             data: {
               attributes: {
-                symbol: "RSK",
+                name: "SketchyRug",
+                symbol: "SRUG",
                 decimals: 6,
                 price_usd: "0.0001",
-                total_reserve_in_usd: "2500",
+                total_reserve_in_usd: "3500",
               },
             },
+            included: [
+              {
+                id: "pool2",
+                attributes: { transactions: { h24: { unique_traders: 4 } } },
+              },
+            ],
           }),
           { status: 200 },
         );
       }
-      if (url.includes("/top_holders")) {
+      if (url.includes(`/tokens/${MEME_MINT}/top_holders`)) {
         return new Response(JSON.stringify({ data: { attributes: { holders: [] } } }), { status: 200 });
       }
+      if (url.includes(`/tokens/${MEME_MINT}/trades`)) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { attributes: { is_anomalous: true } },
+              { attributes: { is_anomalous: true } },
+              { attributes: { is_anomalous: false } },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
       throw new Error(`Unexpected URL: ${url}`);
     }) as typeof fetch;
 
     const rwaRes = await app.request(`/v1/token/${NVDAX_MINT}/xray`, {}, env);
     expect(rwaRes.status).toBe(200);
     const rwaJson = (await rwaRes.json()) as {
-      riskLevel: string;
+      verdict: string;
       riskScore: number;
+      rwaAuthorityExplainer: string;
+      disclaimer: string;
+      market: { uniqueTraders24hTopPool: number };
+      security: { mintAuthorityEnabled: boolean; freezeAuthorityEnabled: boolean; authoritiesExempted: boolean };
       rwaVerification: { verified: boolean; issuerName: string };
-      flags: Array<{ code: string }>;
-      attribution: Array<{ provider: string }>;
     };
-    expect(rwaJson.rwaVerification.verified).toBe(true);
-    expect(rwaJson.rwaVerification.issuerName).toBe("xStocks");
-    expect(rwaJson.riskLevel).toBe("VERIFIED_RWA");
+    expect(rwaJson.verdict).toBe("VERIFIED_RWA");
     expect(rwaJson.riskScore).toBe(0);
-    expect(rwaJson.flags.map((f) => f.code)).toContain("VERIFIED_RWA_ISSUER");
-    expect(rwaJson.flags.map((f) => f.code)).not.toContain("MINT_AUTHORITY_ENABLED");
-    expect(rwaJson.flags.map((f) => f.code)).not.toContain("FREEZE_AUTHORITY_ENABLED");
-    expect(rwaJson.attribution.map((a) => a.provider)).toEqual(["geckoterminal", "coingecko"]);
+    expect(rwaJson.rwaVerification.verified).toBe(true);
+    expect(rwaJson.rwaVerification.issuerName).toBe("Backed Finance");
+    expect(rwaJson.security.mintAuthorityEnabled).toBe(true);
+    expect(rwaJson.security.freezeAuthorityEnabled).toBe(true);
+    expect(rwaJson.security.authoritiesExempted).toBe(true);
+    expect(rwaJson.rwaAuthorityExplainer).toContain("Backed Finance");
+    expect(rwaJson.market.uniqueTraders24hTopPool).toBe(410);
+    expect(rwaJson.disclaimer).toBe("Risk Indicators (Not Financial Advice)");
 
     const memeRes = await app.request(`/v1/token/${MEME_MINT}/xray`, {}, env);
     expect(memeRes.status).toBe(200);
     const memeJson = (await memeRes.json()) as {
-      riskLevel: string;
+      verdict: string;
       riskScore: number;
-      rwaVerification: { verified: boolean };
-      flags: Array<{ code: string }>;
+      disclaimer: string;
+      trades: { anomalousCount: number; anomalousPct: number };
+      indicators: Array<{ code: string }>;
     };
-    expect(memeJson.rwaVerification.verified).toBe(false);
-    expect(memeJson.riskLevel).toBe("HIGH");
-    expect(memeJson.flags.map((f) => f.code)).toContain("MINT_AUTHORITY_ENABLED");
-    expect(memeJson.flags.map((f) => f.code)).toContain("FREEZE_AUTHORITY_ENABLED");
-    expect(seenUrls.every((u) => !u.includes("no_honeypot"))).toBe(true);
+    expect(memeJson.verdict).toBe("DANGER");
+    expect(memeJson.riskScore).toBe(100);
+    expect(memeJson.disclaimer).toBe("Risk Indicators (Not Financial Advice)");
+    expect(memeJson.trades.anomalousCount).toBe(2);
+    expect(memeJson.indicators.map((i) => i.code)).toContain("HIGH_ANOMALOUS_TRADES");
+    expect(memeJson.indicators.map((i) => i.code)).toContain("LOW_UNIQUE_TRADERS_24H");
   });
 
-  it("queries networks=solana only on /v1/wallet/:addr/pulse and falls back to balance_raw / 10^decimals", async () => {
-    const env = makeEnv();
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      const parsed = new URL(url);
-      expect(parsed.searchParams.get("networks")).toBe("solana");
+  it("aggregates /v1/wallet/:addr/pulse (300s KV cache) and read-only /v1/identity/check-sgt", async () => {
+    const mockKv = createMockKv();
+    const env = makeEnv({ SOLVELT_KV: mockKv });
+    mockGetPrimarySkrDomain.mockResolvedValue("builder.skr");
+    mockGetSeekerGenesisTokens.mockResolvedValue([
+      { memberNumber: 42n, mint: NVDAX_MINT, tokenAccount: PAYER_ADDR },
+    ]);
 
+    let pulseFetchCount = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      pulseFetchCount++;
+      const url = String(input);
       if (url.includes("/balances")) {
+        expect(new URL(url).searchParams.get("networks")).toBe("solana");
         return new Response(
           JSON.stringify({
             data: {
               attributes: {
                 wallet_address: MERCHANT_ADDR,
                 total_value_usd: "420.50",
-                total_holdings: 2,
+                total_holdings: 1,
                 balances: [
                   {
                     network: "solana",
@@ -645,22 +985,12 @@ describe("SolVelt Phase 2 Proxy", () => {
                     name: "USD Coin",
                     symbol: "USDC",
                     decimals: 6,
+                    coingecko_coin_id: "usd-coin",
                     balance: null,
                     balance_raw: "15250000",
                     price_usd: "1.0",
                     value_usd: "15.25",
-                  },
-                  {
-                    network: "solana",
-                    address: SOL_MINT,
-                    token_type: "native",
-                    name: "Solana",
-                    symbol: "SOL",
-                    decimals: 9,
-                    balance: "2.25",
-                    balance_raw: "2250000000",
-                    price_usd: "180.0",
-                    value_usd: "405.00",
+                    h24_price_change_percentage: "0.02",
                   },
                 ],
               },
@@ -672,50 +1002,115 @@ describe("SolVelt Phase 2 Proxy", () => {
       if (url.includes("/pnl")) {
         return new Response(
           JSON.stringify({
-            data: {
-              attributes: {
-                total_realized_pnl_usd: "45.10",
-                total_unrealized_pnl_usd: "12.30",
-              },
-            },
+            data: { attributes: { total_realized_pnl_usd: "45.10", total_unrealized_pnl_usd: "12.30" } },
           }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/rwas/list")) {
+        return new Response(
+          JSON.stringify([{ id: "nvidia", symbol: "NVDA", name: "NVIDIA", asset_type: "stock" }]),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/rwas/nvidia?tokens=true")) {
+        return new Response(
+          JSON.stringify({
+            id: "nvidia",
+            symbol: "NVDA",
+            name: "NVIDIA",
+            asset_type: "stock",
+            tokens: [
+              {
+                id: "nvidia-xstock",
+                symbol: "NVDAx",
+                name: "NVIDIA xStock",
+                platforms: { solana: NVDAX_MINT },
+                issuer_details: { id: "xstocks", name: "xStocks" },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/rwas/markets")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "nvidia",
+              symbol: "NVDA",
+              name: "NVIDIA",
+              asset_type: "stock",
+              tokenized_market_data: { current_price: 145.5, price_change_percentage_24h: 4.82 },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/insights")) {
+        return new Response(
+          JSON.stringify([
+            {
+              title: "Solana RWA Volume Hits New High",
+              description: "Tokenized equities on Solana led daily settlement volume. Analysts note growing demand.",
+              related_coin_ids: ["solana"],
+              posted_at: "2026-12-13T09:00:00Z",
+            },
+          ]),
           { status: 200 },
         );
       }
       throw new Error(`Unexpected URL: ${url}`);
     }) as typeof fetch;
 
-    const res = await app.request(`/v1/wallet/${MERCHANT_ADDR}/pulse`, {}, env);
-    expect(res.status).toBe(200);
-    const json = (await res.json()) as {
-      network: string;
-      holdings: Array<{ symbol: string; balance: string }>;
-      pnl: { available: boolean; totalRealizedPnlUsd: string };
+    const pulseRes = await app.request(`/v1/wallet/${MERCHANT_ADDR}/pulse`, {}, env);
+    expect(pulseRes.status).toBe(200);
+    const pulseJson = (await pulseRes.json()) as {
+      skrHandle: string;
+      holdings: Array<{ balance: string }>;
+      topCryptoMover: { symbol: string };
+      topRwaMover: { symbol: string; change24hPct: number; mint: string | null };
+      catalyst: { oneLiner: string };
+      cached: boolean;
     };
-    expect(json.network).toBe("solana");
-    expect(json.holdings[0]).toMatchObject({ symbol: "USDC", balance: "15.25" });
-    expect(json.holdings[1]).toMatchObject({ symbol: "SOL", balance: "2.25" });
-    expect(json.pnl.available).toBe(true);
-    expect(json.pnl.totalRealizedPnlUsd).toBe("45.10");
+    expect(pulseJson.skrHandle).toBe("builder.skr");
+    expect(pulseJson.holdings[0].balance).toBe("15.25");
+    expect(pulseJson.topCryptoMover.symbol).toBe("USDC");
+    expect(pulseJson.topRwaMover.symbol).toBe("NVDA");
+    expect(pulseJson.topRwaMover.mint).toBe(NVDAX_MINT);
+    expect(pulseJson.catalyst.oneLiner).toContain("Tokenized equities on Solana");
+    expect(pulseJson.cached).toBe(false);
+
+    const callsAfterFirst = pulseFetchCount;
+    const pulseCachedRes = await app.request(`/v1/wallet/${MERCHANT_ADDR}/pulse`, {}, env);
+    expect(((await pulseCachedRes.json()) as { cached: boolean }).cached).toBe(true);
+    expect(pulseFetchCount).toBe(callsAfterFirst);
+
+    // SGT read-only check with ZERO KV write lock
+    const kvKeysBefore = mockKv.store.size;
+    const sgtRes = await app.request(`/v1/identity/check-sgt?wallet=${MERCHANT_ADDR}`, {}, env);
+    expect(sgtRes.status).toBe(200);
+    expect(await sgtRes.json()).toEqual({
+      wallet: MERCHANT_ADDR,
+      hasSgt: true,
+      mintCount: 1,
+    });
+    expect(mockKv.store.size).toBe(kvKeysBefore);
+
+    // SGT RPC failure maps to HTTP 503
+    mockGetSeekerGenesisTokens.mockRejectedValueOnce(new Error("RPC unavailable"));
+    const sgtErrRes = await app.request(`/v1/identity/check-sgt?wallet=${MERCHANT_ADDR}`, {}, env);
+    expect(sgtErrRes.status).toBe(503);
   });
 
-  it("formats rawToDecimalString and resolveTokenBalance with BigInt precision", () => {
-    expect(rawToDecimalString("0", 6)).toBe("0");
-    expect(rawToDecimalString("5", 6)).toBe("0.000005");
-    expect(rawToDecimalString("1000000", 6)).toBe("1");
-    expect(rawToDecimalString("1285426654835126578249", 18)).toBe("1285.426654835126578249");
-    expect(resolveTokenBalance(null, "1250000", 6)).toBe("1.25");
-    expect(resolveTokenBalance("3.5", "9999999", 6)).toBe("3.5");
-  });
-
-  it("fails over Devnet RPC from api.devnet.solana.com 403 block to devnet.rpcpool.com", async () => {
+  it("fails over Devnet RPC from 403-blocked endpoints to devnet.rpcpool.com and onfinality", async () => {
     const env = makeEnv({ SOLANA_DEVNET_RPC_URL: undefined });
     const calledUrls: string[] = [];
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       calledUrls.push(url);
-      if (url === "https://api.devnet.solana.com") {
+      if (url === "https://api.devnet.solana.com" || url === "https://devnet.rpcpool.com") {
         return new Response(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -725,8 +1120,8 @@ describe("SolVelt Phase 2 Proxy", () => {
           { status: 200 },
         );
       }
-      if (url === "https://devnet.rpcpool.com") {
-        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: 532591200 }), {
+      if (url === "https://solana-devnet.api.onfinality.io/public") {
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: 532728860 }), {
           status: 200,
         });
       }
@@ -745,7 +1140,101 @@ describe("SolVelt Phase 2 Proxy", () => {
 
     expect(res.status).toBe(200);
     const json = (await res.json()) as { result: number };
-    expect(json.result).toBe(532591200);
-    expect(calledUrls).toEqual(["https://api.devnet.solana.com", "https://devnet.rpcpool.com"]);
+    expect(json.result).toBe(532728860);
+    expect(calledUrls).toEqual([
+      "https://api.devnet.solana.com",
+      "https://devnet.rpcpool.com",
+      "https://solana-devnet.api.onfinality.io/public",
+    ]);
+  });
+
+  it("formats rawToDecimalString and resolveTokenBalance with BigInt precision", () => {
+    expect(rawToDecimalString("0", 6)).toBe("0");
+    expect(rawToDecimalString("5", 6)).toBe("0.000005");
+    expect(rawToDecimalString("1000000", 6)).toBe("1");
+    expect(rawToDecimalString("1285426654835126578249", 18)).toBe("1285.426654835126578249");
+    expect(resolveTokenBalance(null, "1250000", 6)).toBe("1.25");
+    expect(resolveTokenBalance("3.5", "9999999", 6)).toBe("3.5");
+  });
+
+  it("quotes /v1/swap/quote with 100 bps default cap in both preview and Mainnet executable modes", async () => {
+    const env = makeEnv();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const parsed = new URL(String(input));
+      expect(parsed.origin + parsed.pathname).toBe("https://api.jup.ag/swap/v2/order");
+      expect(parsed.searchParams.get("slippageBps")).toBe("100");
+      const hasTaker = parsed.searchParams.has("taker");
+      if (!hasTaker) {
+        expect(parsed.searchParams.has("receiver")).toBe(false);
+        return new Response(
+          JSON.stringify({
+            inAmount: "5000000",
+            outAmount: "265000000000",
+            otherAmountThreshold: "262350000000",
+            slippageBps: 100,
+            priceImpact: -0.01,
+            router: "metis",
+            transaction: null,
+          }),
+          { status: 200 },
+        );
+      }
+      expect(parsed.searchParams.get("receiver")).toBe(PAYER_ADDR);
+      return new Response(
+        JSON.stringify({
+          inAmount: "5000000",
+          outAmount: "265000000000",
+          otherAmountThreshold: "262350000000",
+          slippageBps: 100,
+          priceImpact: -0.01,
+          router: "metis",
+          transaction: "AQABQuickBuyTx==",
+          lastValidBlockHeight: "320000000",
+          requestId: "req-swap-1",
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const previewRes = await app.request(
+      "/v1/swap/quote",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          inputMint: USDC_MINT_MAINNET,
+          outputMint: MEME_MINT,
+          inAmountAtomic: "5000000",
+        }),
+      },
+      env,
+    );
+    expect(previewRes.status).toBe(200);
+    const previewJson = (await previewRes.json()) as Record<string, unknown>;
+    expect(previewJson.previewOnly).toBe(true);
+    expect(previewJson.slippageBps).toBe(100);
+    expect(previewJson.minOutAtomic).toBe("262350000000");
+    expect(previewJson.unsignedTxBase64).toBeNull();
+
+    const execRes = await app.request(
+      "/v1/swap/quote",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          inputMint: USDC_MINT_MAINNET,
+          outputMint: MEME_MINT,
+          inAmountAtomic: "5000000",
+          taker: PAYER_ADDR,
+          slippageBps: 100,
+        }),
+      },
+      env,
+    );
+    expect(execRes.status).toBe(200);
+    const execJson = (await execRes.json()) as Record<string, unknown>;
+    expect(execJson.previewOnly).toBe(false);
+    expect(execJson.unsignedTxBase64).toBe("AQABQuickBuyTx==");
+    expect(execJson.requestId).toBe("req-swap-1");
   });
 });

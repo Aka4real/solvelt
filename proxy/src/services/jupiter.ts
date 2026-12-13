@@ -8,7 +8,7 @@ export interface JupiterOrderRequest {
   outputMint: string;
   amount: string;
   taker?: string;
-  receiver: string;
+  receiver?: string;
   slippageBps?: number;
 }
 
@@ -90,10 +90,10 @@ export async function getJupiterV2Order(
     outputMint: req.outputMint,
     amount: req.amount,
     swapMode: "ExactIn",
-    receiver: req.receiver,
     maxSupportedTransactionVersion: "0",
   });
   if (req.taker) params.set("taker", req.taker);
+  if (req.receiver) params.set("receiver", req.receiver);
   if (req.slippageBps !== undefined) params.set("slippageBps", String(req.slippageBps));
 
   let res: Response;
@@ -135,9 +135,9 @@ export async function getJupiterV2Order(
     };
   }
 
-  // Jupiter Swap V2 may return HTTP 200 with `transaction: ""` when `taker` is supplied
+  // Jupiter Swap V2 may return HTTP 200 with empty `transaction` when `taker` is supplied
   // but the router could not assemble an executable transaction.
-  if (req.taker && data.transaction === "") {
+  if (req.taker && !data.transaction?.trim()) {
     return {
       ok: false,
       status: 422,

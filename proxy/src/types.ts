@@ -1,4 +1,8 @@
-export type Cluster = "devnet" | "mainnet";
+export type Cluster = "devnet" | "mainnet-beta";
+
+export type RouteMode = "USDC_DIRECT" | "SOL_DIRECT_DEVNET" | "JUP_V2_EXACT_IN";
+
+export type VerifyReceiptStatus = "PAID" | "UNDERPAID" | "PENDING" | "FAILED";
 
 export interface Env {
   SOLVELT_KV: KVNamespace;
@@ -25,10 +29,12 @@ export interface RwaWhitelistEntry {
   coinId: string;
   symbol: string;
   name: string;
+  rwaId: string;
+  rwaSymbol: string;
+  rwaName: string;
+  assetType?: string;
   issuerId: string;
   issuerName: string;
-  assetType?: string;
-  rwaId?: string;
 }
 
 export interface RwaWhitelistSnapshot {

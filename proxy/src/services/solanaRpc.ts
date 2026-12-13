@@ -3,7 +3,10 @@ import type { Cluster, Env } from "../types.js";
 
 const DEFAULT_MAINNET_RPC = "https://api.mainnet-beta.solana.com";
 const DEFAULT_DEVNET_RPC = "https://api.devnet.solana.com";
-const FALLBACK_DEVNET_RPCS = ["https://devnet.rpcpool.com"];
+const FALLBACK_DEVNET_RPCS = [
+  "https://devnet.rpcpool.com",
+  "https://solana-devnet.api.onfinality.io/public",
+];
 
 export const ALLOWED_RPC_METHODS = new Set<string>([
   "getLatestBlockhash",
@@ -20,7 +23,7 @@ export const ALLOWED_RPC_METHODS = new Set<string>([
 ]);
 
 export function rpcUrlsForCluster(env: Env, cluster: Cluster): string[] {
-  if (cluster === "mainnet") {
+  if (cluster === "mainnet-beta") {
     return [env.SOLANA_MAINNET_RPC_URL?.trim() || DEFAULT_MAINNET_RPC];
   }
   const configured = env.SOLANA_DEVNET_RPC_URL?.trim();
@@ -46,6 +49,33 @@ export interface JsonRpcResponse<T = unknown> {
   id: string | number | null;
   result?: T;
   error?: { code: number; message: string; data?: unknown };
+}
+
+export interface ParsedTokenBalanceEntry {
+  accountIndex?: number;
+  mint?: string;
+  owner?: string;
+  uiTokenAmount?: {
+    amount?: string;
+    decimals?: number;
+  };
+}
+
+export interface ParsedSolanaTransaction {
+  slot?: number;
+  blockTime?: number | null;
+  meta?: {
+    err?: unknown;
+    preBalances?: Array<number | string>;
+    postBalances?: Array<number | string>;
+    preTokenBalances?: ParsedTokenBalanceEntry[] | null;
+    postTokenBalances?: ParsedTokenBalanceEntry[] | null;
+  } | null;
+  transaction?: {
+    message?: {
+      accountKeys?: Array<string | { pubkey?: string }>;
+    };
+  };
 }
 
 export async function forwardRpcCall(
@@ -180,6 +210,37 @@ async function internalRpc<T>(env: Env, cluster: Cluster, method: string, params
   return parsed.result as T;
 }
 
+export async function getLatestBlockhash(
+  env: Env,
+  cluster: Cluster,
+): Promise<{ blockhash: string; lastValidBlockHeight: bigint }> {
+  const result = await internalRpc<{
+    value?: { blockhash?: string; lastValidBlockHeight?: number | string };
+  }>(env, cluster, "getLatestBlockhash", [{ commitment: "confirmed" }]);
+
+  const bh = result?.value?.blockhash;
+  if (!bh) {
+    throw new Error("RPC returned empty blockhash");
+  }
+  const height = result.value?.lastValidBlockHeight ?? 0;
+  return {
+    blockhash: bh,
+    lastValidBlockHeight: BigInt(height),
+  };
+}
+
+export async function getSolBalanceLamports(
+  env: Env,
+  cluster: Cluster,
+  ownerAddress: string,
+): Promise<bigint> {
+  const result = await internalRpc<{ value?: number | string }>(env, cluster, "getBalance", [
+    ownerAddress,
+    { commitment: "confirmed" },
+  ]);
+  return BigInt(result?.value ?? 0);
+}
+
 /**
  * Sums the merchant's raw USDC base-unit balance across all SPL token accounts for the
  * cluster-specific USDC mint (`EPjFWdd...` on Mainnet, `4zMMC9s...` on Devnet).
@@ -218,30 +279,25 @@ export async function getMerchantUsdcBalanceRaw(
   return total;
 }
 
-export async function isSignatureConfirmed(
+export async function getParsedTransaction(
   env: Env,
   cluster: Cluster,
   signature: string,
-): Promise<{ confirmed: boolean; err: unknown; confirmationStatus: string | null }> {
-  const result = await internalRpc<{
-    value?: Array<{
-      err: unknown;
-      confirmationStatus?: string | null;
-    } | null>;
-  }>(env, cluster, "getSignatureStatuses", [
-    [signature],
-    { searchTransactionHistory: true },
-  ]);
-
-  const status = result?.value?.[0];
-  if (!status) {
-    return { confirmed: false, err: null, confirmationStatus: null };
-  }
-  const confirmationStatus = status.confirmationStatus ?? null;
-  const confirmed =
-    status.err == null &&
-    (confirmationStatus === "confirmed" || confirmationStatus === "finalized");
-  return { confirmed, err: status.err, confirmationStatus };
+): Promise<ParsedSolanaTransaction | null> {
+  const result = await internalRpc<ParsedSolanaTransaction | null>(
+    env,
+    cluster,
+    "getTransaction",
+    [
+      signature,
+      {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+        encoding: "jsonParsed",
+      },
+    ],
+  );
+  return result ?? null;
 }
 
 export async function broadcastSignedTransaction(

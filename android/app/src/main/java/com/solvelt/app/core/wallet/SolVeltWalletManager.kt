@@ -250,7 +250,8 @@ class SolVeltWalletManager(
         const val PREFS_NAME = "solvelt_wallet"
         const val KEY_CLUSTER = "cluster"
         const val APP_NAME = "SolVelt"
-        const val APP_URI = PROXY_BASE_URL
+        val APP_URI: String
+            get() = PROXY_BASE_URL
         const val APP_ICON = "icon.png"
     }
 }

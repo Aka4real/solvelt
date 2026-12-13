@@ -39,7 +39,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,19 +49,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.solanamobile.seekerconnect.compose.SeekerConnectButton
+import com.solvelt.app.SolVeltTab
 import com.solvelt.app.TestTxState
 import com.solvelt.app.core.cluster.ClusterConfig
-import com.solvelt.app.core.proxy.FiatCurrency
-import com.solvelt.app.core.ui.DataAttribution
-import com.solvelt.app.core.ui.DataProvider
+import com.solvelt.app.core.network.FiatCurrency
+import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.lensrug.LensRugScreen
+import com.solvelt.app.feature.lensrug.LensRugUiState
+import com.solvelt.app.feature.pulse.PulseScreen
+import com.solvelt.app.feature.pulse.PulseUiState
 import com.solvelt.app.feature.tapsettle.MerchantTargetMode
-import com.solvelt.app.feature.tapsettle.PaymentAsset
+import com.solvelt.app.feature.tapsettle.TapSettleMode
 import com.solvelt.app.feature.tapsettle.TapSettleScreen
 import com.solvelt.app.feature.tapsettle.TapSettleUiState
 import com.solvelt.app.ui.components.ClusterTogglePill
@@ -77,35 +79,64 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 data class TapSettleCallbacks(
+    val onSelectMode: (TapSettleMode) -> Unit = {},
     val onRefreshRates: () -> Unit = {},
     val onSelectCurrency: (FiatCurrency) -> Unit = {},
-    val onAmountChange: (String) -> Unit = {},
+    val onKeypadPress: (String) -> Unit = {},
     val onSelectPreset: (Long) -> Unit = {},
     val onSelectMerchantMode: (MerchantTargetMode) -> Unit = {},
     val onCustomMerchantChange: (String) -> Unit = {},
     val onCreateInvoice: () -> Unit = {},
-    val onSelectPaymentAsset: (PaymentAsset) -> Unit = {},
+    val onSimulateTapCheckout: () -> Unit = {},
+    val onOpenQrScanner: () -> Unit = {},
+    val onDismissQrScanner: () -> Unit = {},
+    val onManualUriChange: (String) -> Unit = {},
+    val onIngestUri: (String) -> Unit = {},
+    val onRefreshBuyerTokens: () -> Unit = {},
+    val onSelectBuyerToken: (LiquidTokenDto) -> Unit = {},
+    val onVerifyTokenInLensRug: (mint: String, symbol: String) -> Unit = { _, _ -> },
     val onSwitchToDemoMerchant: () -> Unit = {},
     val onRequestQuote: () -> Unit = {},
     val onPayInvoice: () -> Unit = {},
+    val onExternalSigChange: (String) -> Unit = {},
+    val onVerifyExternalSig: (String) -> Unit = {},
     val onRetryVerify: () -> Unit = {},
     val onResetInvoice: () -> Unit = {},
     val onDismissError: () -> Unit = {},
 )
 
-private enum class Tab(val title: String) {
-    TapSettle("TapSettle"),
-    LensRug("LensRug"),
-    Pulse("Pulse"),
-}
+data class LensRugCallbacks(
+    val onToggleScanner: (Boolean) -> Unit = {},
+    val onInspectMint: (mint: String, sourceLabel: String) -> Unit = { _, _ -> },
+    val onOpenPasteDialog: () -> Unit = {},
+    val onDismissPasteDialog: () -> Unit = {},
+    val onPasteInputChange: (String) -> Unit = {},
+    val onSubmitPaste: (String) -> Unit = {},
+    val onSelectQuickBuyAmount: (Long) -> Unit = {},
+    val onQuickBuyClick: () -> Unit = {},
+    val onDismissError: () -> Unit = {},
+)
+
+data class PulseCallbacks(
+    val onRefresh: () -> Unit = {},
+    val onOpenTokenInLensRug: (mint: String, sourceLabel: String) -> Unit = { _, _ -> },
+    val onSyncWidget: () -> Unit = {},
+    val onDismissError: () -> Unit = {},
+)
 
 @Composable
 fun SolVeltApp(
     wallet: WalletUiState,
     cluster: ClusterConfig,
     testTx: TestTxState,
+    selectedTab: SolVeltTab = SolVeltTab.TapSettle,
+    onSelectTab: (SolVeltTab) -> Unit = {},
     tapSettle: TapSettleUiState = TapSettleUiState(),
     tapSettleCallbacks: TapSettleCallbacks = TapSettleCallbacks(),
+    lensRug: LensRugUiState = LensRugUiState(),
+    lensRugCallbacks: LensRugCallbacks = LensRugCallbacks(),
+    pulse: PulseUiState = PulseUiState(),
+    pulseCallbacks: PulseCallbacks = PulseCallbacks(),
     onSelectCluster: (ClusterConfig) -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
@@ -113,8 +144,7 @@ fun SolVeltApp(
     onTestSignAndBroadcast: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = Tab.entries
+    val tabs = SolVeltTab.entries
     val motion = MaterialTheme.motionScheme
 
     Scaffold(
@@ -132,15 +162,15 @@ fun SolVeltApp(
         },
         bottomBar = {
             NavigationBar {
-                tabs.forEachIndexed { index, tab ->
+                tabs.forEach { tab ->
                     NavigationBarItem(
-                        selected = index == selectedTab,
-                        onClick = { selectedTab = index },
+                        selected = tab == selectedTab,
+                        onClick = { onSelectTab(tab) },
                         icon = {
                             when (tab) {
-                                Tab.TapSettle -> TapSettleIcon()
-                                Tab.LensRug -> LensRugIcon()
-                                Tab.Pulse -> PulseIcon()
+                                SolVeltTab.TapSettle -> TapSettleIcon()
+                                SolVeltTab.LensRug -> LensRugIcon()
+                                SolVeltTab.Pulse -> PulseIcon()
                             }
                         },
                         label = { Text(tab.title) },
@@ -167,45 +197,74 @@ fun SolVeltApp(
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
-                    val direction = if (targetState > initialState) 1 else -1
+                    val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
                     (fadeIn(motion.fastEffectsSpec()) +
                         slideInHorizontally(motion.defaultSpatialSpec()) { it / 8 * direction }) togetherWith
                         (fadeOut(motion.fastEffectsSpec()) +
                             slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 8 * direction })
                 },
                 label = "tabContent",
-            ) { tabIndex ->
+            ) { tab ->
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    when (tabs[tabIndex]) {
-                        Tab.TapSettle -> {
+                    when (tab) {
+                        SolVeltTab.TapSettle -> {
                             TapSettleScreen(
                                 uiState = tapSettle,
                                 cluster = cluster,
                                 wallet = wallet,
+                                onSelectMode = tapSettleCallbacks.onSelectMode,
                                 onRefreshRates = tapSettleCallbacks.onRefreshRates,
                                 onSelectCurrency = tapSettleCallbacks.onSelectCurrency,
-                                onAmountChange = tapSettleCallbacks.onAmountChange,
+                                onKeypadPress = tapSettleCallbacks.onKeypadPress,
                                 onSelectPreset = tapSettleCallbacks.onSelectPreset,
                                 onSelectMerchantMode = tapSettleCallbacks.onSelectMerchantMode,
                                 onCustomMerchantChange = tapSettleCallbacks.onCustomMerchantChange,
                                 onCreateInvoice = tapSettleCallbacks.onCreateInvoice,
-                                onSelectPaymentAsset = tapSettleCallbacks.onSelectPaymentAsset,
+                                onSimulateTapCheckout = tapSettleCallbacks.onSimulateTapCheckout,
+                                onOpenQrScanner = tapSettleCallbacks.onOpenQrScanner,
+                                onDismissQrScanner = tapSettleCallbacks.onDismissQrScanner,
+                                onManualUriChange = tapSettleCallbacks.onManualUriChange,
+                                onIngestUri = tapSettleCallbacks.onIngestUri,
+                                onRefreshBuyerTokens = tapSettleCallbacks.onRefreshBuyerTokens,
+                                onSelectBuyerToken = tapSettleCallbacks.onSelectBuyerToken,
+                                onVerifyTokenInLensRug = tapSettleCallbacks.onVerifyTokenInLensRug,
                                 onSwitchToDemoMerchant = tapSettleCallbacks.onSwitchToDemoMerchant,
                                 onRequestQuote = tapSettleCallbacks.onRequestQuote,
                                 onPayInvoice = tapSettleCallbacks.onPayInvoice,
+                                onExternalSigChange = tapSettleCallbacks.onExternalSigChange,
+                                onVerifyExternalSig = tapSettleCallbacks.onVerifyExternalSig,
                                 onRetryVerify = tapSettleCallbacks.onRetryVerify,
                                 onResetInvoice = tapSettleCallbacks.onResetInvoice,
                                 onDismissError = tapSettleCallbacks.onDismissError,
                             )
                             CollapsibleDevnetTestCard(cluster, wallet, testTx, onTestSignAndBroadcast)
                         }
-                        Tab.LensRug -> {
-                            PlaceholderTab("LensRug", "Token safety lens. Coming in a later phase.")
-                            DataAttribution(setOf(DataProvider.GeckoTerminal, DataProvider.CoinGecko))
+                        SolVeltTab.LensRug -> {
+                            LensRugScreen(
+                                uiState = lensRug,
+                                cluster = cluster,
+                                wallet = wallet,
+                                onToggleScanner = lensRugCallbacks.onToggleScanner,
+                                onInspectMint = lensRugCallbacks.onInspectMint,
+                                onOpenPasteDialog = lensRugCallbacks.onOpenPasteDialog,
+                                onDismissPasteDialog = lensRugCallbacks.onDismissPasteDialog,
+                                onPasteInputChange = lensRugCallbacks.onPasteInputChange,
+                                onSubmitPaste = lensRugCallbacks.onSubmitPaste,
+                                onSelectQuickBuyAmount = lensRugCallbacks.onSelectQuickBuyAmount,
+                                onQuickBuyClick = lensRugCallbacks.onQuickBuyClick,
+                                onDismissError = lensRugCallbacks.onDismissError,
+                            )
                         }
-                        Tab.Pulse -> {
-                            PlaceholderTab("Pulse", "Market pulse. Coming in a later phase.")
-                            DataAttribution(setOf(DataProvider.CoinGecko))
+                        SolVeltTab.Pulse -> {
+                            PulseScreen(
+                                uiState = pulse,
+                                wallet = wallet,
+                                cluster = cluster,
+                                onRefresh = pulseCallbacks.onRefresh,
+                                onOpenTokenInLensRug = pulseCallbacks.onOpenTokenInLensRug,
+                                onSyncWidget = pulseCallbacks.onSyncWidget,
+                                onDismissError = pulseCallbacks.onDismissError,
+                            )
                         }
                     }
                 }
@@ -451,25 +510,6 @@ private fun DevnetTestCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PlaceholderTab(title: String, subtitle: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.headlineMediumEmphasized)
-        Text(
-            subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
     }
 }
 

@@ -1,21 +1,86 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# SolVelt R8 / ProGuard keep rules (100% native Kotlin Compose + Glance, zero WebViews).
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# ---- kotlinx.serialization --------------------------------------------------------------
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepattributes *Annotation*
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+-keep,includedescriptorclasses class com.solvelt.app.**$$serializer { *; }
+-keepclassmembers class com.solvelt.app.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.solvelt.app.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep @kotlinx.serialization.Serializable class com.solvelt.app.** { *; }
+-keep @kotlinx.serialization.Serializable class com.solanamobile.** { *; }
+
+# ---- Ktor + OkHttp ----------------------------------------------------------------------
+-keep class io.ktor.client.engine.HttpClientEngineContainer { *; }
+-keep class * implements io.ktor.client.engine.HttpClientEngineContainer { *; }
+-keep class io.ktor.client.engine.okhttp.** { *; }
+-keep class io.ktor.serialization.kotlinx.** { *; }
+-keepclassmembers class io.ktor.** {
+    <init>(...);
+}
+
+-dontwarn io.ktor.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.slf4j.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn javax.annotation.**
+-dontwarn sun.misc.**
+-dontwarn java.lang.invoke.**
+-dontwarn kotlin.reflect.jvm.internal.**
+
+# ---- Seeker Connect & Mobile Wallet Adapter --------------------------------------------
+-keep class com.solanamobile.seekerconnect.** { *; }
+-keep class com.solana.mobilewalletadapter.** { *; }
+-keep class * extends android.os.Parcelable {
+    public static final android.os.Parcelable$Creator *;
+}
+-dontwarn com.solanamobile.**
+-dontwarn com.solana.mobilewalletadapter.**
+
+# ---- CameraX ----------------------------------------------------------------------------
+-keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
+-keep class androidx.camera.core.** { *; }
+-keep class androidx.camera.camera2.** { *; }
+-keep class androidx.camera.lifecycle.** { *; }
+-keep class androidx.camera.compose.** { *; }
+
+# ---- ML Kit (Barcode Scanning & Text Recognition) ---------------------------------------
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.libraries.barhopper.** { *; }
+-keep class com.google.android.libraries.vision.** { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+-dontwarn com.google.mlkit.**
+
+# ---- Jetpack Glance 1.2.0, WorkManager, DataStore & HCE NFC -----------------------------
+-keep class androidx.glance.** { *; }
+-keep class androidx.work.** { *; }
+-keep class androidx.datastore.** { *; }
+-keep class com.solvelt.app.feature.pulse.PulseGlanceWidget { *; }
+-keep class com.solvelt.app.feature.pulse.PulseGlanceReceiver { *; }
+-keep class com.solvelt.app.feature.pulse.RefreshPulseAction { *; }
+-keep class com.solvelt.app.feature.pulse.PulseSyncWorker { *; }
+-keep class com.solvelt.app.feature.tapsettle.nfc.SolVeltHceService { *; }

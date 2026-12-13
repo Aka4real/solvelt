@@ -3,35 +3,60 @@ import type { AttributionLink, Cluster } from "./types.js";
 export const USDC_MINT_MAINNET = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const USDC_MINT_DEVNET = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU";
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
+
+export const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
+export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const ASSOCIATED_TOKEN_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+
 export const USDC_DECIMALS = 6;
 export const SOL_DECIMALS = 9;
 
-export const SUPPORTED_FIAT_CURRENCIES = ["ngn", "usd", "eur", "gbp"] as const;
-export type SupportedFiat = (typeof SUPPORTED_FIAT_CURRENCIES)[number];
+export const DEFAULT_FIAT_CURRENCIES = ["ngn", "usd", "eur", "gbp", "php", "myr"] as const;
 
 export const ATTRIBUTION = {
   coingecko: {
     provider: "coingecko",
     text: "Price data by CoinGecko",
-    url: "https://www.coingecko.com/",
+    url: "https://www.coingecko.com/?utm_source=solvelt&utm_medium=referral",
   } satisfies AttributionLink,
   geckoterminal: {
     provider: "geckoterminal",
     text: "On-chain data provided by GeckoTerminal",
-    url: "https://www.geckoterminal.com/",
+    url: "https://www.geckoterminal.com/?utm_source=solvelt&utm_medium=referral",
   } satisfies AttributionLink,
 } as const;
 
 export function usdcMintForCluster(cluster: Cluster): string {
-  return cluster === "mainnet" ? USDC_MINT_MAINNET : USDC_MINT_DEVNET;
+  return cluster === "mainnet-beta" ? USDC_MINT_MAINNET : USDC_MINT_DEVNET;
 }
 
 export function resolveCluster(raw?: string | null, fallback?: string): Cluster {
   const candidate = (raw ?? fallback ?? "devnet").trim().toLowerCase();
   if (candidate === "mainnet" || candidate === "mainnet-beta") {
-    return "mainnet";
+    return "mainnet-beta";
   }
   return "devnet";
+}
+
+export function explorerTxUrl(signature: string, cluster: Cluster): string {
+  return cluster === "mainnet-beta"
+    ? `https://explorer.solana.com/tx/${signature}`
+    : `https://explorer.solana.com/tx/${signature}?cluster=devnet`;
+}
+
+export function sanitizeFiatCurrencies(raw?: string | null): string[] {
+  if (!raw || !raw.trim()) {
+    return [...DEFAULT_FIAT_CURRENCIES];
+  }
+  const seen = new Set<string>();
+  for (const part of raw.split(",")) {
+    const code = part.trim().toLowerCase();
+    if (/^[a-z]{2,5}$/.test(code) && !seen.has(code)) {
+      seen.add(code);
+      if (seen.size >= 12) break;
+    }
+  }
+  return seen.size > 0 ? Array.from(seen) : [...DEFAULT_FIAT_CURRENCIES];
 }
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -91,7 +116,6 @@ export function redactErrorMessage(err: unknown, secrets: Array<string | undefin
       msg = msg.split(secret).join("[REDACTED]");
     }
   }
-  // Redact any embedded URL query keys or CG keys just in case.
   msg = msg.replace(/([?&]api[-_]?key=)[^&\s]+/gi, "$1[REDACTED]");
   msg = msg.replace(/\bCG-[A-Za-z0-9_-]{12,}/g, "[REDACTED]");
   return msg;

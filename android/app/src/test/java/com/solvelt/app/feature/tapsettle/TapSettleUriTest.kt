@@ -8,12 +8,13 @@ import org.junit.Test
 
 class TapSettleUriTest {
     @Test
-    fun buildsAndParsesClusterAwareSolanaPayUris() {
+    fun buildsAndParsesClusterAwareAndSkrSolanaPayUris() {
         val devnetUri = TapSettleUri.buildSolanaPayUri(
-            merchantAddress = DEMO_MERCHANT_ADDRESS,
+            merchant = DEMO_MERCHANT_ADDRESS,
             usdcAmount = "18.164909",
             usdcMint = ClusterConfig.DEVNET.usdcMint,
-            message = "Invoice SV-ABC123",
+            label = "SolVelt Merchant",
+            memo = "SV-ABC123",
         )
         val parsedDevnet = TapSettleUri.parseSolanaPayUri(devnetUri)
         assertNotNull(parsedDevnet)
@@ -21,20 +22,25 @@ class TapSettleUriTest {
         assertEquals("18.164909", parsedDevnet?.amount)
         assertEquals(ClusterConfig.DEVNET.usdcMint, parsedDevnet?.splToken)
         assertEquals("SolVelt Merchant", parsedDevnet?.label)
-        assertEquals("Invoice SV-ABC123", parsedDevnet?.message)
+        assertEquals("SV-ABC123", parsedDevnet?.memo)
 
-        val mainnetUri = TapSettleUri.buildSolanaPayUri(
-            merchantAddress = DEMO_MERCHANT_ADDRESS,
+        val skrUri = TapSettleUri.buildSolanaPayUri(
+            merchant = "SolVelt.SKR",
             usdcAmount = "25",
             usdcMint = ClusterConfig.MAINNET.usdcMint,
-            message = "Invoice SV-XYZ",
+            label = "solvelt.skr",
+            memo = "SV-XYZ999",
         )
-        assertEquals(ClusterConfig.MAINNET.usdcMint, TapSettleUri.parseSolanaPayUri(mainnetUri)?.splToken)
+        val parsedSkr = TapSettleUri.parseSolanaPayUri(skrUri)
+        assertEquals("solvelt.skr", parsedSkr?.recipient)
+        assertEquals(ClusterConfig.MAINNET.usdcMint, parsedSkr?.splToken)
+        assertEquals("SV-XYZ999", parsedSkr?.memo)
     }
 
     @Test
     fun rejectsInvalidPayUri() {
         assertNull(TapSettleUri.parseSolanaPayUri("https://example.com"))
         assertNull(TapSettleUri.parseSolanaPayUri("solana:not-valid"))
+        assertNull(TapSettleUri.parseSolanaPayUri("solana:-bad.skr?amount=5"))
     }
 }

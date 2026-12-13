@@ -1,8 +1,8 @@
 package com.solvelt.app.feature.tapsettle
 
-import com.solvelt.app.core.proxy.FiatCurrency
-import com.solvelt.app.core.proxy.PosVerifyResponse
-import com.solvelt.app.core.proxy.VerifyStatus
+import com.solvelt.app.core.network.FiatCurrency
+import com.solvelt.app.core.network.VerifyReceiptResponseDto
+import com.solvelt.app.core.network.VerifyReceiptStatus
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
@@ -11,10 +11,10 @@ import java.text.DecimalFormatSymbols
 import java.util.Locale
 
 /**
- * Pure state-transition rules and exact fixed-point formatting for TapSettle invoices.
+ * Pure state-transition rules, keypad input reducer, and fixed-point token math for TapSettle.
  *
- * Hard invariant: an invoice may NEVER enter [PaymentStage.PAID] unless on-chain confirmation AND
- * merchant USDC balance delta (`>= target`) are both verified.
+ * Hard invariant: an invoice may NEVER enter [PaymentStage.PAID] unless `/v1/pos/verify-receipt`
+ * reports status `PAID` AND confirmed on-chain received delta (`>= minExpectedAtomic`) proves it.
  */
 object TapSettleStateMachine {
     const val USDC_DECIMALS = 6
@@ -23,8 +23,26 @@ object TapSettleStateMachine {
         PaymentStage.CREATED to setOf(PaymentStage.QUOTED, PaymentStage.FAILED),
         PaymentStage.QUOTED to setOf(PaymentStage.QUOTED, PaymentStage.SIGNED, PaymentStage.FAILED),
         PaymentStage.SIGNED to setOf(PaymentStage.SUBMITTED, PaymentStage.FAILED),
-        PaymentStage.SUBMITTED to setOf(PaymentStage.SUBMITTED, PaymentStage.CONFIRMED, PaymentStage.PAID, PaymentStage.FAILED),
-        PaymentStage.CONFIRMED to setOf(PaymentStage.CONFIRMED, PaymentStage.PAID, PaymentStage.FAILED),
+        PaymentStage.SUBMITTED to setOf(
+            PaymentStage.SUBMITTED,
+            PaymentStage.CONFIRMED,
+            PaymentStage.PAID,
+            PaymentStage.UNDERPAID,
+            PaymentStage.FAILED,
+        ),
+        PaymentStage.CONFIRMED to setOf(
+            PaymentStage.CONFIRMED,
+            PaymentStage.PAID,
+            PaymentStage.UNDERPAID,
+            PaymentStage.FAILED,
+        ),
+        PaymentStage.UNDERPAID to setOf(
+            PaymentStage.QUOTED,
+            PaymentStage.CONFIRMED,
+            PaymentStage.PAID,
+            PaymentStage.UNDERPAID,
+            PaymentStage.FAILED,
+        ),
         PaymentStage.PAID to emptySet(),
         PaymentStage.FAILED to setOf(PaymentStage.QUOTED, PaymentStage.SUBMITTED, PaymentStage.FAILED),
     )
@@ -40,15 +58,14 @@ object TapSettleStateMachine {
     }
 
     /**
-     * Authoritative client-side settlement gate. Never trusts `SUBMITTED` or unverified `CONFIRMED`
-     * transactions (e.g. memo-only spoof transactions with 0 USDC balance delta).
+     * Authoritative client-side settlement gate. Never trusts `SUBMITTED`, `PENDING`, `UNDERPAID`,
+     * or `PAID` responses whose `receivedAtomic` is strictly below `minExpectedAtomic`.
      */
-    fun canMarkPaid(verify: PosVerifyResponse): Boolean {
-        if (!verify.confirmed || !verify.verifiedPaid) return false
-        if (verify.status != VerifyStatus.PAID) return false
-        val observed = verify.observedDeltaRaw.trim().toBigIntegerOrNull() ?: return false
-        val expected = verify.expectedMinUsdcRaw.trim().toBigIntegerOrNull() ?: return false
-        return expected > BigInteger.ZERO && observed >= expected
+    fun canMarkPaid(verify: VerifyReceiptResponseDto, minExpectedAtomic: String): Boolean {
+        if (verify.status != VerifyReceiptStatus.PAID) return false
+        val received = verify.receivedAtomic.trim().toBigIntegerOrNull() ?: return false
+        val expected = minExpectedAtomic.trim().toBigIntegerOrNull() ?: return false
+        return expected > BigInteger.ZERO && received >= expected
     }
 
     fun computeIndicativeUsdcRaw(fiatAmount: Double, usdcFiatRate: Double): BigInteger {
@@ -66,6 +83,15 @@ object TapSettleStateMachine {
     fun computeIndicativeUsdc(fiatAmount: Double, usdcFiatRate: Double): String {
         val raw = computeIndicativeUsdcRaw(fiatAmount, usdcFiatRate)
         return formatRawTokenAmount(raw.toString(), USDC_DECIMALS)
+    }
+
+    fun parseUsdcDisplayToAtomic(amountStr: String): BigInteger {
+        val trimmed = amountStr.trim()
+        if (trimmed.isEmpty()) return BigInteger.ZERO
+        val bd = runCatching { BigDecimal(trimmed) }.getOrNull() ?: return BigInteger.ZERO
+        if (bd <= BigDecimal.ZERO) return BigInteger.ZERO
+        val scaled = bd.movePointRight(USDC_DECIMALS).setScale(0, RoundingMode.CEILING).toBigInteger()
+        return scaled.max(BigInteger.ZERO)
     }
 
     /** Exact BigInteger base-unit decimal formatting without floating-point rounding drift. */
@@ -90,5 +116,33 @@ object TapSettleStateMachine {
         val pattern = if (hasFraction) "#,##0.00" else "#,##0"
         val formatted = DecimalFormat(pattern, symbols).format(amount)
         return "${currency.symbol}$formatted"
+    }
+
+    /** Pure numeric keypad reducer for Merchant POS input (`0`-`9`, `.`, `BACKSPACE`, `CLEAR`). */
+    fun applyKeypadPress(current: String, key: String): String {
+        return when (key) {
+            "CLEAR" -> ""
+            "BACKSPACE" -> if (current.isEmpty()) "" else current.dropLast(1)
+            "." -> {
+                if (current.contains('.')) {
+                    current
+                } else if (current.isEmpty()) {
+                    "0."
+                } else {
+                    "$current."
+                }
+            }
+            in "0".."9" -> {
+                if (current == "0") {
+                    key
+                } else if (current.contains('.')) {
+                    val frac = current.substringAfter('.')
+                    if (frac.length >= 2) current else current + key
+                } else {
+                    if (current.length >= 10) current else current + key
+                }
+            }
+            else -> current
+        }
     }
 }

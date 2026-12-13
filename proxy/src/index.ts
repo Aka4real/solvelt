@@ -2,11 +2,13 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { redactErrorMessage, resolveCluster, usdcMintForCluster } from "./constants.js";
 import { fiatRoutes } from "./routes/fiat.js";
+import { identityRoutes } from "./routes/identity.js";
 import { posRoutes } from "./routes/pos.js";
 import { pulseRoutes } from "./routes/pulse.js";
 import { rpcRoutes } from "./routes/rpc.js";
 import { wellKnownRoutes } from "./routes/wellKnown.js";
 import { xrayRoutes } from "./routes/xray.js";
+import { getCachedRwaWhitelistCount } from "./services/coingecko.js";
 import type { Env } from "./types.js";
 
 export const app = new Hono<{ Bindings: Env }>();
@@ -21,6 +23,16 @@ app.onError((err, c) => {
     c.env?.SOLANA_DEVNET_RPC_URL,
   ]);
   return c.json({ error: message }, 500);
+});
+
+app.get("/healthz", async (c) => {
+  const rwaWhitelistCount = await getCachedRwaWhitelistCount(c.env);
+  return c.json({
+    ok: true,
+    clusters: ["devnet", "mainnet-beta"],
+    rwaWhitelistCount,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.get("/health", (c) => {
@@ -39,5 +51,6 @@ app.route("/", fiatRoutes);
 app.route("/", posRoutes);
 app.route("/", xrayRoutes);
 app.route("/", pulseRoutes);
+app.route("/", identityRoutes);
 
 export default app;
