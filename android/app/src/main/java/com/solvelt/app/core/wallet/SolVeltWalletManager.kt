@@ -13,6 +13,7 @@ import com.solanamobile.seekerconnect.android.MwaSeekerLink
 import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
 import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.cluster.PROXY_BASE_URL
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -166,7 +167,7 @@ class SolVeltWalletManager(
 
     private fun newClient(cluster: ClusterConfig): SeekerConnect<ComponentActivity> = SeekerConnect(
         SeekerConnectConfig(
-            // Replace with SolVelt's own https domain + Digital Asset Links before release.
+            // Uses deployed proxy domain serving /.well-known/assetlinks.json; set SHA-256 secrets before release.
             identity = DappIdentity(APP_NAME, APP_URI, APP_ICON),
             chain = cluster.seekerChain,
         ),
@@ -249,7 +250,7 @@ class SolVeltWalletManager(
         const val PREFS_NAME = "solvelt_wallet"
         const val KEY_CLUSTER = "cluster"
         const val APP_NAME = "SolVelt"
-        const val APP_URI = "https://yourdapp.com"
-        const val APP_ICON = "favicon.ico"
+        const val APP_URI = PROXY_BASE_URL
+        const val APP_ICON = "icon.png"
     }
 }

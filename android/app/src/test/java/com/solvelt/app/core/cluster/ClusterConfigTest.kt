@@ -1,6 +1,8 @@
 package com.solvelt.app.core.cluster
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClusterConfigTest {
@@ -13,6 +15,9 @@ class ClusterConfigTest {
 
     @Test
     fun mainnetUsesProxyAndMainnetMint() {
+        assertTrue(PROXY_BASE_URL.startsWith("https://"))
+        assertFalse(PROXY_BASE_URL.contains("example.workers.dev"))
+        assertEquals("$PROXY_BASE_URL/rpc?cluster=mainnet", PROXY_RPC_URL)
         assertEquals(PROXY_RPC_URL, ClusterConfig.MAINNET.rpcUrl)
         assertEquals("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", ClusterConfig.MAINNET.usdcMint)
     }

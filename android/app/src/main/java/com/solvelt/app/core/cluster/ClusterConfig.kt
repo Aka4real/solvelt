@@ -1,10 +1,13 @@
 package com.solvelt.app.core.cluster
 
+/** Base URL of the deployed SolVelt Cloudflare Worker proxy (`proxy/`), with no trailing slash. */
+const val PROXY_BASE_URL = "https://solvelt-proxy.oxakalabs.workers.dev"
+
 /**
- * Placeholder for the SolVelt Cloudflare Worker RPC route (see proxy/). Mainnet traffic must
- * go through the proxy so paid RPC keys never ship in the APK. Replace once the proxy is deployed.
+ * SolVelt Cloudflare Worker RPC route for Mainnet (`?cluster=mainnet` prevents falling back to the
+ * Worker's `devnet` default). Paid RPC keys live exclusively in Worker secrets, never in the APK.
  */
-const val PROXY_RPC_URL = "https://solvelt-proxy.example.workers.dev/rpc"
+const val PROXY_RPC_URL = "$PROXY_BASE_URL/rpc?cluster=mainnet"
 
 /** Strict per-cluster configuration. Never hardcode an RPC URL or USDC mint outside this enum. */
 enum class ClusterConfig(
