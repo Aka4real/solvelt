@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
 import com.solvelt.app.core.wallet.WalletUiState
@@ -43,6 +45,7 @@ fun PulseScreen(
     uiState: PulseUiState,
     wallet: WalletUiState,
     cluster: ClusterConfig,
+    onConnect: () -> Unit = {},
     onRefresh: () -> Unit,
     onOpenTokenInLensRug: (mint: String, sourceLabel: String) -> Unit,
     onSyncWidget: () -> Unit,
@@ -63,7 +66,10 @@ fun PulseScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (connectedPubkey == null) {
-            DisconnectedPulseCard()
+            DisconnectedPulseCard(
+                connecting = wallet is WalletUiState.Connecting,
+                onConnect = onConnect,
+            )
             CoinGeckoAttributionChip(isOnchainDex = false)
             return
         }
@@ -116,22 +122,32 @@ fun PulseScreen(
 }
 
 @Composable
-private fun DisconnectedPulseCard() {
+private fun DisconnectedPulseCard(
+    connecting: Boolean,
+    onConnect: () -> Unit,
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Solana Pulse Hub", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
-                text = "Connect your Seeker or MWA wallet above to inspect your .skr handle, live Seeker Genesis Token status, Mainnet holdings & PnL, market movers, and enable the Home-Screen Glance Widget.",
+                text = "Connect your Seeker or MWA wallet to inspect your .skr handle, live Seeker Genesis Token status, Mainnet holdings & PnL, market movers, and enable the Home-Screen Glance Widget.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SeekerConnectButton(
+                onClick = onConnect,
+                enabled = !connecting,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -147,7 +163,9 @@ private fun IdentityHeaderCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
@@ -214,7 +232,7 @@ private fun IdentityHeaderCard(
                 }
             }
             Surface(
-                shape = MaterialTheme.shapes.small,
+                shape = RoundedCornerShape(50),
                 color = sgtContainer,
                 contentColor = sgtContent,
             ) {
@@ -222,13 +240,13 @@ private fun IdentityHeaderCard(
                     text = sgtLabel,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
 
             if (cluster == ClusterConfig.DEVNET) {
                 Surface(
-                    shape = MaterialTheme.shapes.small,
+                    shape = RoundedCornerShape(50),
                     color = MaterialTheme.semantic.sandboxContainer,
                     contentColor = MaterialTheme.semantic.onSandboxContainer,
                 ) {
@@ -316,7 +334,9 @@ private fun PulseErrorBanner(
 private fun PulseLoadingCard() {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
             modifier = Modifier
@@ -342,7 +362,9 @@ private fun PulseLoadingCard() {
 private fun PortfolioMetricsCard(uiState: PulseUiState) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
@@ -509,6 +531,7 @@ private fun MoverCard(
 ) {
     Card(
         modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
         onClick = { onClick?.invoke() },
         enabled = onClick != null,
         colors = CardDefaults.cardColors(
@@ -620,7 +643,9 @@ private fun CatalystCard(uiState: PulseUiState) {
     val catalyst = uiState.catalyst
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
@@ -669,7 +694,9 @@ private fun HomeWidgetSyncCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
             modifier = Modifier

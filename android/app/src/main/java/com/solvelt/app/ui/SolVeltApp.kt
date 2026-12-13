@@ -6,34 +6,46 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,13 +58,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.solanamobile.seekerconnect.compose.SeekerConnectButton
+import androidx.compose.ui.unit.sp
 import com.solvelt.app.SolVeltTab
 import com.solvelt.app.TestTxState
 import com.solvelt.app.core.cluster.ClusterConfig
@@ -67,10 +83,9 @@ import com.solvelt.app.feature.tapsettle.MerchantTargetMode
 import com.solvelt.app.feature.tapsettle.TapSettleMode
 import com.solvelt.app.feature.tapsettle.TapSettleScreen
 import com.solvelt.app.feature.tapsettle.TapSettleUiState
-import com.solvelt.app.ui.components.ClusterTogglePill
+import com.solvelt.app.ui.components.ClusterMenuPill
 import com.solvelt.app.ui.components.LensRugIcon
 import com.solvelt.app.ui.components.PulseIcon
-import com.solvelt.app.ui.components.SplitActionButton
 import com.solvelt.app.ui.components.TapSettleIcon
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.SolVeltTheme
@@ -151,30 +166,47 @@ fun SolVeltApp(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            ClusterTogglePill(
-                selected = cluster,
-                onSelect = onSelectCluster,
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            SolVeltTopBar(
+                cluster = cluster,
+                wallet = wallet,
+                onSelectCluster = onSelectCluster,
+                onConnect = onConnect,
+                onDisconnect = onDisconnect,
             )
         },
         bottomBar = {
-            NavigationBar {
-                tabs.forEach { tab ->
-                    NavigationBarItem(
-                        selected = tab == selectedTab,
-                        onClick = { onSelectTab(tab) },
-                        icon = {
-                            when (tab) {
-                                SolVeltTab.TapSettle -> TapSettleIcon()
-                                SolVeltTab.LensRug -> LensRugIcon()
-                                SolVeltTab.Pulse -> PulseIcon()
-                            }
-                        },
-                        label = { Text(tab.title) },
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 0.dp,
+                ) {
+                    tabs.forEach { tab ->
+                        NavigationBarItem(
+                            selected = tab == selectedTab,
+                            onClick = { onSelectTab(tab) },
+                            icon = {
+                                when (tab) {
+                                    SolVeltTab.TapSettle -> TapSettleIcon()
+                                    SolVeltTab.LensRug -> LensRugIcon()
+                                    SolVeltTab.Pulse -> PulseIcon()
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = tab.title,
+                                    fontWeight = if (tab == selectedTab) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                    }
                 }
             }
         },
@@ -184,34 +216,35 @@ fun SolVeltApp(
                 .padding(innerPadding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            WalletCard(
-                wallet = wallet,
-                onConnect = onConnect,
-                onDisconnect = onDisconnect,
-                onDismissError = onDismissError,
-            )
+            if (wallet is WalletUiState.Error) {
+                WalletErrorBanner(
+                    message = wallet.message,
+                    onDismiss = onDismissError,
+                )
+            }
 
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
                     val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
                     (fadeIn(motion.fastEffectsSpec()) +
-                        slideInHorizontally(motion.defaultSpatialSpec()) { it / 8 * direction }) togetherWith
+                        slideInHorizontally(motion.defaultSpatialSpec()) { it / 10 * direction }) togetherWith
                         (fadeOut(motion.fastEffectsSpec()) +
-                            slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 8 * direction })
+                            slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 10 * direction })
                 },
                 label = "tabContent",
             ) { tab ->
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (tab) {
                         SolVeltTab.TapSettle -> {
                             TapSettleScreen(
                                 uiState = tapSettle,
                                 cluster = cluster,
                                 wallet = wallet,
+                                onConnect = onConnect,
                                 onSelectMode = tapSettleCallbacks.onSelectMode,
                                 onRefreshRates = tapSettleCallbacks.onRefreshRates,
                                 onSelectCurrency = tapSettleCallbacks.onSelectCurrency,
@@ -260,6 +293,7 @@ fun SolVeltApp(
                                 uiState = pulse,
                                 wallet = wallet,
                                 cluster = cluster,
+                                onConnect = onConnect,
                                 onRefresh = pulseCallbacks.onRefresh,
                                 onOpenTokenInLensRug = pulseCallbacks.onOpenTokenInLensRug,
                                 onSyncWidget = pulseCallbacks.onSyncWidget,
@@ -273,132 +307,259 @@ fun SolVeltApp(
     }
 }
 
+@Composable
+private fun SolVeltTopBar(
+    cluster: ClusterConfig,
+    wallet: WalletUiState,
+    onSelectCluster: (ClusterConfig) -> Unit,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SolVeltEmblem(modifier = Modifier.size(22.dp))
+                    Text(
+                        text = "SolVelt",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ClusterMenuPill(
+                        selected = cluster,
+                        onSelect = onSelectCluster,
+                    )
+                    WalletTopPill(
+                        wallet = wallet,
+                        onConnect = onConnect,
+                        onDisconnect = onDisconnect,
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        }
+    }
+}
+
+@Composable
+private fun SolVeltEmblem(modifier: Modifier = Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
+    val tertiary = MaterialTheme.colorScheme.tertiary
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val outer = Path().apply {
+            moveTo(w * 0.5f, 0f)
+            lineTo(w, h * 0.5f)
+            lineTo(w * 0.5f, h)
+            lineTo(0f, h * 0.5f)
+            close()
+        }
+        drawPath(
+            path = outer,
+            brush = Brush.linearGradient(listOf(primary, tertiary)),
+        )
+        val inner = Path().apply {
+            moveTo(w * 0.5f, h * 0.24f)
+            lineTo(w * 0.72f, h * 0.5f)
+            lineTo(w * 0.5f, h * 0.76f)
+            lineTo(w * 0.28f, h * 0.5f)
+            close()
+        }
+        drawPath(
+            path = inner,
+            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f),
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun WalletCard(
+private fun WalletTopPill(
     wallet: WalletUiState,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onDismissError: () -> Unit,
 ) {
-    val motion = MaterialTheme.motionScheme
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var menuExpanded by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_400)
+            copied = false
+        }
+    }
+
     val pubkey = when (wallet) {
         is WalletUiState.Connected -> wallet.pubkey
         is WalletUiState.Signing -> wallet.pubkey
         is WalletUiState.Error -> wallet.pubkey
         WalletUiState.Disconnected, WalletUiState.Connecting -> null
     }
+    val isConnectingOrSigning = wallet is WalletUiState.Connecting || wallet is WalletUiState.Signing
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(motion.defaultSpatialSpec()),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            AnimatedContent(
-                targetState = pubkey,
-                transitionSpec = {
-                    (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f)) togetherWith
-                        (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastEffectsSpec(), targetScale = 0.92f))
-                },
-                label = "walletAction",
-            ) { key ->
-                if (key == null) {
-                    SeekerConnectButton(
-                        onClick = onConnect,
-                        enabled = wallet !is WalletUiState.Connecting,
-                    )
-                } else {
-                    ConnectedActions(
-                        pubkey = key,
-                        busy = wallet is WalletUiState.Signing,
-                        onDisconnect = onDisconnect,
-                    )
+    Box {
+        when {
+            isConnectingOrSigning -> {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.heightIn(min = 34.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LoadingIndicator(modifier = Modifier.size(14.dp))
+                        Text(
+                            text = if (wallet is WalletUiState.Signing) "Signing…" else "Connecting…",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
+            pubkey == null -> {
+                Surface(
+                    onClick = onConnect,
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier.heightIn(min = 34.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = "Connect",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            else -> {
+                val short = "${pubkey.take(4)}…${pubkey.takeLast(4)}"
+                Surface(
+                    onClick = { menuExpanded = true },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.heightIn(min = 34.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.semantic.success),
+                        )
+                        Text(
+                            text = if (copied) "Copied" else short,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "▾",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
 
-            when (wallet) {
-                WalletUiState.Connecting -> Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
                 ) {
-                    LoadingIndicator(modifier = Modifier.size(28.dp))
-                    Text("Connecting wallet…", style = MaterialTheme.typography.bodySmall)
-                }
-                is WalletUiState.Signing -> Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    LoadingIndicator(modifier = Modifier.size(24.dp))
-                    Text("Waiting for wallet…", style = MaterialTheme.typography.bodySmall)
-                }
-                is WalletUiState.Error -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = wallet.message,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f, fill = false),
+                    DropdownMenuItem(
+                        text = { Text("Copy address") },
+                        onClick = {
+                            scope.launch {
+                                clipboard.setClipEntry(
+                                    ClipEntry(ClipData.newPlainText("Wallet address", pubkey)),
+                                )
+                            }
+                            copied = true
+                            menuExpanded = false
+                        },
                     )
-                    TextButton(onClick = onDismissError) { Text("Dismiss") }
+                    DropdownMenuItem(
+                        text = { Text("Disconnect") },
+                        colors = MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            menuExpanded = false
+                            onDisconnect()
+                        },
+                    )
                 }
-                else -> Unit
             }
         }
     }
 }
 
 @Composable
-private fun ConnectedActions(
-    pubkey: String,
-    busy: Boolean,
-    onDisconnect: () -> Unit,
+private fun WalletErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
 ) {
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    var copied by remember { mutableStateOf(false) }
-
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1_500)
-            copied = false
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            TextButton(onClick = onDismiss) {
+                Text("Dismiss")
+            }
         }
     }
-
-    val short = "${pubkey.take(4)}…${pubkey.takeLast(4)}"
-    SplitActionButton(
-        label = if (copied) "Copied" else "Connected · $short",
-        onClick = {
-            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Wallet address", pubkey))) }
-            copied = true
-        },
-        enabled = !busy,
-        menuContentDescription = "Wallet actions",
-        menuContent = { dismiss ->
-            DropdownMenuItem(
-                text = { Text("Copy address") },
-                onClick = {
-                    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Wallet address", pubkey))) }
-                    copied = true
-                    dismiss()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Disconnect") },
-                colors = MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error),
-                onClick = {
-                    dismiss()
-                    onDisconnect()
-                },
-            )
-        },
-    )
 }
 
 @Composable
@@ -415,7 +576,7 @@ private fun CollapsibleDevnetTestCard(
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         TextButton(
             onClick = { expanded = !expanded },
@@ -424,6 +585,7 @@ private fun CollapsibleDevnetTestCard(
             Text(
                 text = if (expanded) "Hide Wallet Spine Diagnostic" else "Wallet Spine Diagnostic (Devnet 0.0001 SOL)",
                 style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (expanded || testTx != TestTxState.Idle) {
@@ -450,6 +612,7 @@ private fun DevnetTestCard(
             .fillMaxWidth()
             .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
@@ -457,7 +620,7 @@ private fun DevnetTestCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Wallet spine check (temporary)", style = MaterialTheme.typography.titleSmall)
+            Text("Wallet spine check", style = MaterialTheme.typography.titleSmall)
             Text(
                 "Sends 0.0001 SOL from your wallet to itself on Devnet, signed with signTransactions and broadcast by the app.",
                 style = MaterialTheme.typography.bodySmall,

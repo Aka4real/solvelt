@@ -28,25 +28,22 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +66,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.network.FiatRatesData
@@ -95,6 +93,7 @@ fun TapSettleScreen(
     uiState: TapSettleUiState,
     cluster: ClusterConfig,
     wallet: WalletUiState,
+    onConnect: () -> Unit = {},
     onSelectMode: (TapSettleMode) -> Unit,
     onRefreshRates: () -> Unit,
     onSelectCurrency: (FiatCurrency) -> Unit,
@@ -142,15 +141,9 @@ fun TapSettleScreen(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ModeToggleRow(
+        ModeSegmentedBar(
             activeMode = uiState.activeMode,
             onSelectMode = onSelectMode,
-        )
-
-        ClusterFxHeader(
-            uiState = uiState,
-            cluster = cluster,
-            onRefreshRates = onRefreshRates,
         )
 
         if (uiState.errorMessage != null) {
@@ -172,6 +165,7 @@ fun TapSettleScreen(
                     uiState = uiState,
                     cluster = cluster,
                     connectedPubkey = connectedPubkey,
+                    onRefreshRates = onRefreshRates,
                     onSelectCurrency = onSelectCurrency,
                     onKeypadPress = onKeypadPress,
                     onSelectPreset = onSelectPreset,
@@ -187,7 +181,10 @@ fun TapSettleScreen(
                 TapSettleMode.BUYER -> BuyerModeContent(
                     uiState = uiState,
                     cluster = cluster,
+                    wallet = wallet,
                     connectedPubkey = connectedPubkey,
+                    onConnect = onConnect,
+                    onRefreshRates = onRefreshRates,
                     onOpenQrScanner = onOpenQrScanner,
                     onManualUriChange = onManualUriChange,
                     onIngestUri = onIngestUri,
@@ -206,108 +203,59 @@ fun TapSettleScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ModeToggleRow(
+private fun ModeSegmentedBar(
     activeMode: TapSettleMode,
     onSelectMode: (TapSettleMode) -> Unit,
 ) {
-    val options = TapSettleMode.entries
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-    ) {
-        options.forEachIndexed { index, option ->
-            val shapes = when (index) {
-                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-            }
-            ToggleButton(
-                checked = activeMode == option,
-                onCheckedChange = { if (it) onSelectMode(option) },
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics { role = Role.RadioButton },
-                shapes = shapes,
-                colors = ToggleButtonDefaults.colors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-            ) {
-                Text(option.label, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun ClusterFxHeader(
-    uiState: TapSettleUiState,
-    cluster: ClusterConfig,
-    onRefreshRates: () -> Unit,
-) {
-    val isDevnet = cluster == ClusterConfig.DEVNET
-    val usdcRate = uiState.rates?.usdcRates?.get(uiState.currency)
-
-    Card(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(4.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            TapSettleMode.entries.forEach { option ->
+                val selected = activeMode == option
                 Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = if (isDevnet) MaterialTheme.semantic.sandboxContainer else MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = if (isDevnet) MaterialTheme.semantic.onSandboxContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = { onSelectMode(option) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 38.dp)
+                        .semantics { role = Role.RadioButton },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    border = if (selected) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    } else null,
                 ) {
-                    Text(
-                        text = "${cluster.label} USDC · ${cluster.usdcMint.take(4)}…${cluster.usdcMint.takeLast(4)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-
-                if (uiState.ratesLoading) {
-                    LoadingIndicator(modifier = Modifier.size(22.dp))
-                } else {
-                    TextButton(
-                        onClick = onRefreshRates,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                     ) {
-                        Text("Refresh FX")
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
                     }
                 }
             }
-
-            val rateLine = when {
-                usdcRate != null -> "Live FX: 1 USDC ≈ ${TapSettleStateMachine.formatFiatAmount(uiState.currency, usdcRate)}"
-                uiState.ratesLoading -> "Fetching CoinGecko FX rates…"
-                else -> uiState.ratesError ?: "Tap Refresh FX to load live CoinGecko rates"
-            }
-            Text(
-                text = rateLine,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (uiState.ratesError != null && usdcRate == null) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
         }
     }
 }
@@ -317,6 +265,7 @@ private fun MerchantModeContent(
     uiState: TapSettleUiState,
     cluster: ClusterConfig,
     connectedPubkey: String?,
+    onRefreshRates: () -> Unit,
     onSelectCurrency: (FiatCurrency) -> Unit,
     onKeypadPress: (String) -> Unit,
     onSelectPreset: (Long) -> Unit,
@@ -331,9 +280,11 @@ private fun MerchantModeContent(
 ) {
     val invoice = uiState.invoice
     if (invoice == null) {
-        MerchantPosKeypadCard(
+        MerchantPosCard(
             uiState = uiState,
+            cluster = cluster,
             connectedPubkey = connectedPubkey,
+            onRefreshRates = onRefreshRates,
             onSelectCurrency = onSelectCurrency,
             onKeypadPress = onKeypadPress,
             onSelectPreset = onSelectPreset,
@@ -346,9 +297,7 @@ private fun MerchantModeContent(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            LifecycleStepperCard(invoice = invoice)
-
-            MerchantQrCard(
+            MerchantActiveInvoiceCard(
                 invoice = invoice,
                 nfcActive = uiState.nfcAvailable && uiState.nfcBroadcastActive,
                 isBusy = uiState.isBusy,
@@ -372,9 +321,11 @@ private fun MerchantModeContent(
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun MerchantPosKeypadCard(
+private fun MerchantPosCard(
     uiState: TapSettleUiState,
+    cluster: ClusterConfig,
     connectedPubkey: String?,
+    onRefreshRates: () -> Unit,
     onSelectCurrency: (FiatCurrency) -> Unit,
     onKeypadPress: (String) -> Unit,
     onSelectPreset: (Long) -> Unit,
@@ -389,144 +340,263 @@ private fun MerchantPosKeypadCard(
     } else {
         null
     }
+    val formattedInput = formatLiveTypedAmount(uiState.currency, uiState.amountInput)
+    var recipientExpanded by rememberSaveable { mutableStateOf(false) }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Merchant Point of Sale", style = MaterialTheme.typography.titleSmall)
-
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // Currency picker + inline FX refresh
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                items(FiatCurrency.entries) { cur ->
-                    FilterChip(
-                        selected = uiState.currency == cur,
-                        onClick = { onSelectCurrency(cur) },
-                        label = { Text("${cur.symbol} ${cur.displayCode}") },
-                    )
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(FiatCurrency.entries) { cur ->
+                        val selected = uiState.currency == cur
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectCurrency(cur) },
+                            label = {
+                                Text(
+                                    text = "${cur.symbol} ${cur.displayCode}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            },
+                            shape = RoundedCornerShape(50),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                        )
+                    }
+                }
+                if (uiState.ratesLoading) {
+                    Spacer(Modifier.width(8.dp))
+                    LoadingIndicator(modifier = Modifier.size(18.dp))
+                } else {
+                    TextButton(
+                        onClick = onRefreshRates,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("↻ FX", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 
-            // Live FX Conversion Readout + CoinGecko Attribution directly underneath
+            // Centerpiece Hero Amount + USDC Equivalent + CoinGecko Attribution
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = formattedInput,
+                    style = MaterialTheme.typography.displayMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                val usdcLine = when {
+                    indicativeUsdc != null -> "≈ \$$indicativeUsdc USDC (${cluster.label})"
+                    usdcRate == null -> "Loading live CoinGecko FX rate…"
+                    else -> "Enter amount above 0"
+                }
+                Text(
+                    text = usdcLine,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (indicativeUsdc != null) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                val rateMeta = when {
+                    usdcRate != null -> "1 USDC = ${TapSettleStateMachine.formatFiatAmount(uiState.currency, usdcRate)}"
+                    uiState.ratesError != null -> uiState.ratesError
+                    else -> null
+                }
+                if (rateMeta != null) {
+                    Text(
+                        text = rateMeta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (uiState.ratesError != null && usdcRate == null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(2.dp))
+                CoinGeckoAttributionChip(isOnchainDex = false)
+            }
+
+            // Quick amount presets
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(uiState.currency.presets) { preset ->
+                    val selected = uiState.amountInput == preset.toString()
+                    Surface(
+                        onClick = { onSelectPreset(preset) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        contentColor = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Text(
+                            text = TapSettleStateMachine.formatFiatAmount(uiState.currency, preset.toDouble()),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            // Minimal Fintech Numeric Keypad
+            PosNumericKeypad(onKeyPress = onKeypadPress)
+
+            // Progressive-Disclosure Recipient Bar
+            val recipientSummary = when (uiState.merchantMode) {
+                MerchantTargetMode.CONNECTED_WALLET -> connectedPubkey?.let {
+                    "My Wallet · ${it.take(4)}…${it.takeLast(4)}"
+                } ?: "My Wallet (connect above)"
+                MerchantTargetMode.DEMO_MERCHANT ->
+                    "Test Merchant · ${DEMO_MERCHANT_ADDRESS.take(4)}…${DEMO_MERCHANT_ADDRESS.takeLast(4)}"
+                MerchantTargetMode.CUSTOM -> {
+                    val custom = uiState.customMerchantInput.trim()
+                    if (custom.isEmpty()) "Custom pubkey or .skr (tap Change)"
+                    else if (custom.endsWith(".skr")) custom
+                    else "${custom.take(6)}…${custom.takeLast(4)}"
+                }
+            }
+
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val formattedInput = formatLiveTypedAmount(uiState.currency, uiState.amountInput)
-                    Text(
-                        text = formattedInput,
-                        style = MaterialTheme.typography.headlineMediumEmphasized,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    val usdcPreviewText = when {
-                        indicativeUsdc != null -> "→ ≈ \$$indicativeUsdc USDC"
-                        usdcRate == null -> "→ Waiting for live CoinGecko FX rate…"
-                        else -> "→ Enter amount above 0"
-                    }
-                    Text(
-                        text = usdcPreviewText,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    CoinGeckoAttributionChip(
-                        isOnchainDex = false,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-
-            // Quick amount presets
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                uiState.currency.presets.forEach { preset ->
-                    FilterChip(
-                        selected = uiState.amountInput == preset.toString(),
-                        onClick = { onSelectPreset(preset) },
-                        label = { Text(TapSettleStateMachine.formatFiatAmount(uiState.currency, preset.toDouble())) },
-                    )
-                }
-            }
-
-            // Tactile POS Numeric Keypad
-            PosNumericKeypad(
-                onKeyPress = onKeypadPress,
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // Merchant Destination
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Merchant Receiving Address",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    MerchantTargetMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = uiState.merchantMode == mode,
-                            onClick = { onSelectMerchantMode(mode) },
-                            enabled = mode != MerchantTargetMode.CONNECTED_WALLET || connectedPubkey != null,
-                            label = { Text(mode.label) },
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { recipientExpanded = !recipientExpanded },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Receive USDC at",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = recipientSummary,
+                                style = SolVeltTextStyles.Address,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = if (recipientExpanded) "Done ▴" else "Change ▾",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
-                }
 
-                when (uiState.merchantMode) {
-                    MerchantTargetMode.CONNECTED_WALLET -> Text(
-                        text = connectedPubkey?.let {
-                            "Auto-filled wallet: ${it.take(6)}…${it.takeLast(6)}"
-                        } ?: "Connect a wallet above to auto-fill, or select Test Merchant / Custom .skr.",
-                        style = SolVeltTextStyles.Address,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    MerchantTargetMode.DEMO_MERCHANT -> Text(
-                        text = "Test merchant: ${DEMO_MERCHANT_ADDRESS.take(6)}…${DEMO_MERCHANT_ADDRESS.takeLast(6)} (ideal for single-device checkout).",
-                        style = SolVeltTextStyles.Address,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    MerchantTargetMode.CUSTOM -> OutlinedTextField(
-                        value = uiState.customMerchantInput,
-                        onValueChange = onCustomMerchantChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Solana Pubkey or .skr Domain") },
-                        placeholder = { Text("solvelt.skr or G2FA...dnoY") },
-                        singleLine = true,
-                        textStyle = SolVeltTextStyles.Address,
-                    )
+                    if (recipientExpanded || uiState.merchantMode == MerchantTargetMode.CUSTOM) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            MerchantTargetMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = uiState.merchantMode == mode,
+                                    onClick = { onSelectMerchantMode(mode) },
+                                    enabled = mode != MerchantTargetMode.CONNECTED_WALLET || connectedPubkey != null,
+                                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+                        }
+
+                        if (uiState.merchantMode == MerchantTargetMode.CUSTOM) {
+                            OutlinedTextField(
+                                value = uiState.customMerchantInput,
+                                onValueChange = onCustomMerchantChange,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Solana Pubkey or .skr Domain") },
+                                placeholder = { Text("solvelt.skr or G2FA...dnoY") },
+                                singleLine = true,
+                                textStyle = SolVeltTextStyles.Address,
+                            )
+                        }
+                    }
                 }
             }
 
+            // Full-Width 52dp Primary Charge CTA
+            val chargeLabel = when {
+                uiState.isBusy -> uiState.busyLabel ?: "Creating Invoice…"
+                (parsedAmount ?: 0.0) > 0.0 -> "Charge $formattedInput"
+                else -> "Generate Invoice"
+            }
             Button(
                 onClick = onCreateInvoice,
                 enabled = !uiState.isBusy && (parsedAmount ?: 0.0) > 0.0,
-                shapes = ButtonDefaults.shapes(),
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
             ) {
-                Text(if (uiState.isBusy) (uiState.busyLabel ?: "Generating…") else "Generate Invoice")
+                Text(
+                    text = chargeLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }
@@ -544,26 +614,35 @@ private fun PosNumericKeypad(
     )
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         rows.forEach { rowKeys ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 rowKeys.forEach { key ->
-                    FilledTonalButton(
+                    val isBack = key == "BACKSPACE"
+                    Surface(
                         onClick = { onKeyPress(key) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isBack) {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(vertical = 10.dp),
+                            .height(48.dp),
                     ) {
-                        Text(
-                            text = if (key == "BACKSPACE") "⌫" else key,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (isBack) "⌫" else key,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                     }
                 }
             }
@@ -572,16 +651,22 @@ private fun PosNumericKeypad(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
-            TextButton(onClick = { onKeyPress("CLEAR") }) {
-                Text("Clear Amount")
+            TextButton(
+                onClick = { onKeyPress("CLEAR") },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "Clear",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun MerchantQrCard(
+private fun MerchantActiveInvoiceCard(
     invoice: TapSettleInvoice,
     nfcActive: Boolean,
     isBusy: Boolean,
@@ -601,7 +686,9 @@ private fun MerchantQrCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
@@ -610,14 +697,39 @@ private fun MerchantQrCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            invoice.fiatDisplay?.let {
-                Text(text = it, style = MaterialTheme.typography.headlineMediumEmphasized)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Invoice ${invoice.invoiceId}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                StageBadgePill(stage = invoice.stage)
             }
-            Text(
-                text = "Target: ${invoice.targetUsdcDisplay} USDC (${invoice.cluster.label})",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+
+            LifecycleProgressBar(invoice = invoice)
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                invoice.fiatDisplay?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Text(
+                    text = "Target: ${invoice.targetUsdcDisplay} USDC · ${invoice.cluster.label}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
 
             QrCodeCanvas(content = invoice.solanaPayUri)
 
@@ -628,20 +740,20 @@ private fun MerchantQrCard(
                 if (r.endsWith(".skr")) r else "${r.take(6)}…${r.takeLast(6)}"
             }
             Text(
-                text = "Recipient: $recipientLabel · Memo: ${invoice.invoiceId}",
+                text = "To: $recipientLabel",
                 style = SolVeltTextStyles.Address,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             if (nfcActive) {
                 Surface(
-                    shape = MaterialTheme.shapes.small,
+                    shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 ) {
                     Text(
-                        text = "NFC Tap Ready · HCE NDEF Broadcast Active",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "NFC Tap Ready · HCE Broadcast Active",
+                        style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
@@ -651,10 +763,16 @@ private fun MerchantQrCard(
                 Button(
                     onClick = onSimulateTapCheckout,
                     enabled = !isBusy,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
                 ) {
-                    Text("Simulate Tap Checkout")
+                    Text(
+                        text = "Simulate Tap Checkout",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
 
@@ -671,16 +789,17 @@ private fun MerchantQrCard(
                         }
                         copiedUri = true
                     },
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(if (copiedUri) "URI Copied" else "Copy Solana Pay URI")
+                    Text(if (copiedUri) "URI Copied" else "Copy Pay URI")
                 }
 
                 TextButton(
                     onClick = onEditInvoice,
                     enabled = !isBusy,
                 ) {
-                    Text(if (invoice.stage == PaymentStage.PAID) "New Invoice" else "Edit")
+                    Text(if (invoice.stage == PaymentStage.PAID) "New Invoice" else "Edit Amount")
                 }
             }
         }
@@ -700,7 +819,13 @@ private fun MerchantReceiptTrackerCard(
     onNewInvoice: () -> Unit,
 ) {
     val hasResult = invoice.signature != null ||
-        invoice.stage in setOf(PaymentStage.SUBMITTED, PaymentStage.CONFIRMED, PaymentStage.PAID, PaymentStage.UNDERPAID, PaymentStage.FAILED)
+        invoice.stage in setOf(
+            PaymentStage.SUBMITTED,
+            PaymentStage.CONFIRMED,
+            PaymentStage.PAID,
+            PaymentStage.UNDERPAID,
+            PaymentStage.FAILED,
+        )
 
     if (hasResult) {
         SettlementStatusCard(
@@ -715,7 +840,9 @@ private fun MerchantReceiptTrackerCard(
         var showManualCheck by rememberSaveable { mutableStateOf(false) }
         Card(
             modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Column(
                 modifier = Modifier
@@ -728,13 +855,13 @@ private fun MerchantReceiptTrackerCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Live Receipt Verification Tracker", style = MaterialTheme.typography.titleSmall)
+                    Text("On-Chain Receipt Verifier", style = MaterialTheme.typography.titleSmall)
                     TextButton(onClick = { showManualCheck = !showManualCheck }) {
                         Text(if (showManualCheck) "Hide" else "Verify Tx Sig")
                     }
                 }
                 Text(
-                    text = "Awaiting buyer payment on ${invoice.cluster.label}. Once submitted, SolVelt polls /v1/pos/verify-receipt and marks PAID only after confirmed on-chain balance delta >= ${invoice.targetUsdcDisplay} USDC.",
+                    text = "Awaiting settlement on ${invoice.cluster.label}. Marks PAID only after confirmed merchant balance delta >= ${invoice.targetUsdcDisplay} USDC.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -750,7 +877,7 @@ private fun MerchantReceiptTrackerCard(
                     Button(
                         onClick = { onVerifyExternalSig(externalSigInput) },
                         enabled = !isBusy && externalSigInput.trim().length >= 64,
-                        shapes = ButtonDefaults.shapes(),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Verify Signature On-Chain")
@@ -761,12 +888,14 @@ private fun MerchantReceiptTrackerCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BuyerModeContent(
     uiState: TapSettleUiState,
     cluster: ClusterConfig,
+    wallet: WalletUiState,
     connectedPubkey: String?,
+    onConnect: () -> Unit,
+    onRefreshRates: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onManualUriChange: (String) -> Unit,
     onIngestUri: (String) -> Unit,
@@ -781,66 +910,64 @@ private fun BuyerModeContent(
     onGoToMerchantMode: () -> Unit,
 ) {
     val invoice = uiState.invoice
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (invoice == null || invoice.stage in setOf(PaymentStage.CREATED, PaymentStage.QUOTED, PaymentStage.FAILED)) {
-            BuyerEntryCard(
+        if (invoice == null) {
+            BuyerEmptyEntryCard(
                 manualUriInput = uiState.manualUriInput,
-                hasInvoice = invoice != null,
                 onOpenQrScanner = onOpenQrScanner,
                 onManualUriChange = onManualUriChange,
                 onIngestUri = onIngestUri,
                 onGoToMerchantMode = onGoToMerchantMode,
             )
-        }
 
-        if (invoice == null) {
-            BuyerLiquidTokensCard(
+            BuyerWalletSummaryCard(
                 tokens = uiState.buyerTokens,
-                selectedMint = null,
                 cluster = cluster,
+                wallet = wallet,
                 connectedPubkey = connectedPubkey,
                 isLoading = uiState.buyerTokensLoading,
                 error = uiState.buyerTokensError,
-                isBusy = uiState.isBusy,
+                onConnect = onConnect,
                 onRefresh = onRefreshBuyerTokens,
-                onSelectToken = null,
                 onVerifyTokenInLensRug = onVerifyTokenInLensRug,
             )
             return
         }
 
-        LifecycleStepperCard(invoice = invoice)
-
         if (invoice.stage in setOf(PaymentStage.CREATED, PaymentStage.QUOTED)) {
-            BuyerLiquidTokensCard(
-                tokens = uiState.buyerTokens,
-                selectedMint = invoice.selectedInputMint,
-                cluster = cluster,
-                connectedPubkey = connectedPubkey,
-                isLoading = uiState.buyerTokensLoading,
-                error = uiState.buyerTokensError,
-                isBusy = uiState.isBusy,
-                onRefresh = onRefreshBuyerTokens,
-                onSelectToken = onSelectBuyerToken,
-                onVerifyTokenInLensRug = onVerifyTokenInLensRug,
-            )
-
-            BuyerConfirmationCard(
+            BuyerHeroCheckoutCard(
                 invoice = invoice,
+                uiState = uiState,
                 cluster = cluster,
+                wallet = wallet,
                 connectedPubkey = connectedPubkey,
-                isBusy = uiState.isBusy,
-                busyLabel = uiState.busyLabel,
+                onConnect = onConnect,
+                onRefreshRates = onRefreshRates,
+                onOpenQrScanner = onOpenQrScanner,
+                onRefreshBuyerTokens = onRefreshBuyerTokens,
+                onSelectBuyerToken = onSelectBuyerToken,
+                onVerifyTokenInLensRug = onVerifyTokenInLensRug,
                 onSwitchToDemoMerchant = onSwitchToDemoMerchant,
                 onRequestQuote = onRequestQuote,
                 onPayInvoice = onPayInvoice,
             )
+
+            BuyerSecondaryFooter(
+                manualUriInput = uiState.manualUriInput,
+                onManualUriChange = onManualUriChange,
+                onIngestUri = onIngestUri,
+                onOpenQrScanner = onOpenQrScanner,
+                cluster = cluster,
+            )
         } else {
+            // Post-signature / settlement outcome states (SIGNED, SUBMITTED, CONFIRMED, PAID, UNDERPAID, FAILED)
+            BuyerInvoiceHeaderSummary(invoice = invoice, onScanNew = onOpenQrScanner)
             SettlementStatusCard(
                 invoice = invoice,
                 isBusy = uiState.isBusy,
@@ -849,15 +976,14 @@ private fun BuyerModeContent(
                 onRequestQuote = onRequestQuote,
                 onNewInvoice = onResetInvoice,
             )
+            CoinGeckoAttributionChip(isOnchainDex = cluster == ClusterConfig.MAINNET)
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun BuyerEntryCard(
+private fun BuyerEmptyEntryCard(
     manualUriInput: String,
-    hasInvoice: Boolean,
     onOpenQrScanner: () -> Unit,
     onManualUriChange: (String) -> Unit,
     onIngestUri: (String) -> Unit,
@@ -867,38 +993,55 @@ private fun BuyerEntryCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (!hasInvoice) {
-                Text("Pay a Merchant Invoice", style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "Tap or Scan to Pay",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Scan a Solana Pay QR code, paste a solana: checkout link, or create a charge in Merchant POS.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Button(
+                onClick = onOpenQrScanner,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
                 Text(
-                    text = "Scan a Solana Pay QR code, open a solana: deep link, or create an invoice in Merchant Mode and tap Simulate Tap Checkout.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "Scan Solana Pay QR",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
                 )
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(
-                    onClick = onOpenQrScanner,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (hasInvoice) "Scan Another QR" else "Scan Solana Pay QR")
-                }
                 OutlinedButton(
                     onClick = { showPaste = !showPaste },
+                    shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text(if (showPaste) "Hide URI" else "Paste URI")
+                    Text(if (showPaste) "Hide URI Input" else "Paste solana: URI")
+                }
+
+                TextButton(onClick = onGoToMerchantMode) {
+                    Text("Open Merchant POS →")
                 }
             }
 
@@ -915,18 +1058,10 @@ private fun BuyerEntryCard(
                 Button(
                     onClick = { onIngestUri(manualUriInput.trim()) },
                     enabled = manualUriInput.trim().startsWith("solana:", ignoreCase = true),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Load Invoice URI")
-                }
-            }
-
-            if (!hasInvoice) {
-                TextButton(
-                    onClick = onGoToMerchantMode,
-                    modifier = Modifier.align(Alignment.Start),
-                ) {
-                    Text("Switch to Merchant Mode to Create Invoice")
                 }
             }
         }
@@ -935,23 +1070,120 @@ private fun BuyerEntryCard(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun BuyerLiquidTokensCard(
+private fun BuyerWalletSummaryCard(
     tokens: List<LiquidTokenDto>,
-    selectedMint: String?,
     cluster: ClusterConfig,
+    wallet: WalletUiState,
     connectedPubkey: String?,
     isLoading: Boolean,
     error: String?,
-    isBusy: Boolean,
+    onConnect: () -> Unit,
     onRefresh: () -> Unit,
-    onSelectToken: ((LiquidTokenDto) -> Unit)?,
     onVerifyTokenInLensRug: (mint: String, symbol: String) -> Unit,
 ) {
-    val displayTokens = remember(tokens, cluster) {
-        if (tokens.isNotEmpty() || cluster != ClusterConfig.DEVNET) {
-            tokens
-        } else {
-            listOf(
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Payable Wallet Balances", style = MaterialTheme.typography.titleSmall)
+                if (isLoading) {
+                    LoadingIndicator(modifier = Modifier.size(18.dp))
+                } else if (connectedPubkey != null) {
+                    TextButton(
+                        onClick = onRefresh,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Refresh")
+                    }
+                }
+            }
+
+            if (error != null) {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            if (connectedPubkey == null) {
+                Text(
+                    text = "Connect your Seeker or MWA wallet to load liquid balances on ${cluster.label}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SeekerConnectButton(
+                    onClick = onConnect,
+                    enabled = wallet !is WalletUiState.Connecting,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (tokens.isEmpty() && !isLoading) {
+                Text(
+                    text = "No liquid tokens returned for this wallet on ${cluster.label}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                tokens.forEach { token ->
+                    PayTokenRow(
+                        token = token,
+                        isSelected = false,
+                        enabled = false,
+                        onSelect = null,
+                        onInspectXray = {
+                            val symbol = token.symbol.ifBlank { token.name.ifBlank { token.mint.take(4) } }
+                            onVerifyTokenInLensRug(token.mint, symbol)
+                        },
+                    )
+                }
+            }
+
+            CoinGeckoAttributionChip(isOnchainDex = cluster == ClusterConfig.MAINNET)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun BuyerHeroCheckoutCard(
+    invoice: TapSettleInvoice,
+    uiState: TapSettleUiState,
+    cluster: ClusterConfig,
+    wallet: WalletUiState,
+    connectedPubkey: String?,
+    onConnect: () -> Unit,
+    onRefreshRates: () -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onRefreshBuyerTokens: () -> Unit,
+    onSelectBuyerToken: (LiquidTokenDto) -> Unit,
+    onVerifyTokenInLensRug: (mint: String, symbol: String) -> Unit,
+    onSwitchToDemoMerchant: () -> Unit,
+    onRequestQuote: () -> Unit,
+    onPayInvoice: () -> Unit,
+) {
+    val quote = invoice.quote
+    val resolvedPubkey = invoice.effectiveMerchantPubkey
+    val isSelfRecipient = connectedPubkey != null && resolvedPubkey != null && connectedPubkey == resolvedPubkey
+    val usdcRate = uiState.rates?.usdcRates?.get(uiState.currency)
+
+    val displayTokens = remember(uiState.buyerTokens, cluster, connectedPubkey) {
+        when {
+            connectedPubkey == null -> emptyList()
+            uiState.buyerTokens.isNotEmpty() || cluster != ClusterConfig.DEVNET -> uiState.buyerTokens
+            else -> listOf(
                 LiquidTokenDto(
                     mint = ClusterConfig.DEVNET.usdcMint,
                     tokenType = "spl",
@@ -975,162 +1207,12 @@ private fun BuyerLiquidTokensCard(
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (onSelectToken != null) "Select Pay Token" else "Your Liquid Tokens",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                if (isLoading) {
-                    LoadingIndicator(modifier = Modifier.size(20.dp))
-                } else if (connectedPubkey != null) {
-                    TextButton(
-                        onClick = onRefresh,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text("Refresh")
-                    }
-                }
-            }
-
-            if (error != null) {
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            if (connectedPubkey == null) {
-                Text(
-                    text = "Connect a Solana wallet in the top card to load liquid balances and sign payments.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else if (displayTokens.isEmpty() && !isLoading) {
-                Text(
-                    text = "No liquid tokens returned for this wallet on ${cluster.label}.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            displayTokens.forEach { token ->
-                val isSelected = selectedMint != null && token.mint == selectedMint
-                val symbolLabel = token.symbol.ifBlank { token.name.ifBlank { token.mint.take(4) } }
-                val usdFormatted = token.valueUsd?.toDoubleOrNull()?.let {
-                    String.format(Locale.US, "$%.2f", it)
-                }
-
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .let { mod ->
-                            if (onSelectToken != null && !isBusy) {
-                                mod.clickable { onSelectToken(token) }
-                            } else {
-                                mod
-                            }
-                        },
-                    shape = MaterialTheme.shapes.medium,
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    border = BorderStroke(
-                        width = if (isSelected) 1.5.dp else 1.dp,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = symbolLabel,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (isSelected) {
-                                    Text(
-                                        text = "SELECTED",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Bal: ${token.balance} $symbolLabel" + (usdFormatted?.let { " ($it)" } ?: ""),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        Spacer(Modifier.width(8.dp))
-
-                        OutlinedButton(
-                            onClick = { onVerifyTokenInLensRug(token.mint, symbolLabel) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 34.dp),
-                        ) {
-                            Text(
-                                text = "Verify in LensRug",
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                    }
-                }
-            }
-
-            CoinGeckoAttributionChip(isOnchainDex = cluster == ClusterConfig.MAINNET)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun BuyerConfirmationCard(
-    invoice: TapSettleInvoice,
-    cluster: ClusterConfig,
-    connectedPubkey: String?,
-    isBusy: Boolean,
-    busyLabel: String?,
-    onSwitchToDemoMerchant: () -> Unit,
-    onRequestQuote: () -> Unit,
-    onPayInvoice: () -> Unit,
-) {
-    val quote = invoice.quote
-    val resolvedPubkey = invoice.effectiveMerchantPubkey
-    val isSelfRecipient = connectedPubkey != null && resolvedPubkey != null && connectedPubkey == resolvedPubkey
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
@@ -1138,22 +1220,179 @@ private fun BuyerConfirmationCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 1. Header: Invoice ID + Stage Pill + Scan New
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Checkout Confirmation", style = MaterialTheme.typography.titleSmall)
-                if (quote != null) {
-                    RouterBadgeChip(quote = quote)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = invoice.invoiceId,
+                        style = SolVeltTextStyles.Address,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    StageBadgePill(stage = invoice.stage)
+                }
+                TextButton(
+                    onClick = onOpenQrScanner,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("Scan QR", style = MaterialTheme.typography.labelMedium)
                 }
             }
 
-            if (isSelfRecipient) {
+            // 2. Hero Amount Block
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                val primaryHeadline = invoice.fiatDisplay ?: "${invoice.targetUsdcDisplay} USDC"
+                Text(
+                    text = primaryHeadline,
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "≈ ${invoice.targetUsdcDisplay} USDC",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (usdcRate != null) {
+                        Text(
+                            text = "1 USDC ≈ ${TapSettleStateMachine.formatFiatAmount(uiState.currency, usdcRate)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { onRefreshRates() },
+                        )
+                    }
+                }
+
+                val merchantText = if (invoice.skrDomain != null && resolvedPubkey != null) {
+                    "${invoice.skrDomain} (${resolvedPubkey.take(4)}…${resolvedPubkey.takeLast(4)})"
+                } else {
+                    val m = resolvedPubkey ?: invoice.merchantInput
+                    if (m.endsWith(".skr")) m else "${m.take(6)}…${m.takeLast(6)}"
+                }
+                Text(
+                    text = "To $merchantText · ${invoice.cluster.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // 3. Slim 6-Segment Linear Progress Bar
+            LifecycleProgressBar(invoice = invoice)
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 4. Pay With Section — Honest Wallet Prompt when disconnected, clean Token Rows when connected
+            if (connectedPubkey == null) {
                 Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.semantic.warningContainer,
-                    contentColor = MaterialTheme.semantic.onWarningContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Connect your Solana wallet to load live balances and sign this checkout.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SeekerConnectButton(
+                            onClick = onConnect,
+                            enabled = wallet !is WalletUiState.Connecting,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Pay With",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (uiState.buyerTokensLoading) {
+                        LoadingIndicator(modifier = Modifier.size(18.dp))
+                    } else {
+                        TextButton(
+                            onClick = onRefreshBuyerTokens,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("↻ Balances", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
+                if (uiState.buyerTokensError != null) {
+                    Text(
+                        text = uiState.buyerTokensError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    displayTokens.forEach { token ->
+                        val symbolLabel = token.symbol.ifBlank { token.name.ifBlank { token.mint.take(4) } }
+                        PayTokenRow(
+                            token = token,
+                            isSelected = token.mint == invoice.selectedInputMint,
+                            enabled = !uiState.isBusy,
+                            onSelect = { onSelectBuyerToken(token) },
+                            onInspectXray = { onVerifyTokenInLensRug(token.mint, symbolLabel) },
+                        )
+                    }
+                }
+
+                if (isSelfRecipient) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.semantic.warningContainer,
+                        contentColor = MaterialTheme.semantic.onWarningContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.semantic.warning.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Paying your own wallet yields 0 net delta on verification.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onSwitchToDemoMerchant) {
+                                Text("Use Test Merchant")
+                            }
+                        }
+                    }
+                }
+
+                // Quote Summary Strip
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(
                         modifier = Modifier
@@ -1161,128 +1400,422 @@ private fun BuyerConfirmationCard(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            text = "Sending funds to your own wallet yields 0 net balance delta, so on-chain receipt verification stays UNDERPAID instead of PAID.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        TextButton(onClick = onSwitchToDemoMerchant) {
-                            Text("Use Test Merchant")
+                        if (quote != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Settlement Quote",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                RouterBadgeChip(quote = quote)
+                            }
+
+                            val payInputFormatted = TapSettleStateMachine.formatRawTokenAmount(
+                                quote.inAmountAtomic,
+                                invoice.selectedTokenDecimals,
+                            )
+                            QuoteRow(
+                                label = "You Pay",
+                                value = "$payInputFormatted ${invoice.selectedTokenSymbol}",
+                                emphasize = true,
+                            )
+
+                            val minReceiptStr = if (quote.routeMode == RouteMode.SOL_DIRECT_DEVNET) {
+                                val solMin = TapSettleStateMachine.formatRawTokenAmount(
+                                    quote.minGuaranteedLamports ?: quote.inAmountAtomic,
+                                    9,
+                                )
+                                val usdcEq = TapSettleStateMachine.formatRawTokenAmount(quote.minGuaranteedUsdcAtomic, 6)
+                                "$solMin SOL (≈ \$$usdcEq USD)"
+                            } else {
+                                val usdcMin = TapSettleStateMachine.formatRawTokenAmount(quote.minGuaranteedUsdcAtomic, 6)
+                                "$usdcMin USDC"
+                            }
+                            QuoteRow(
+                                label = "Guaranteed Min Receipt",
+                                value = minReceiptStr,
+                                valueColor = MaterialTheme.semantic.success,
+                                emphasize = true,
+                            )
+
+                            if (quote.priceImpactPct != null && kotlin.math.abs(quote.priceImpactPct) > 0.0001) {
+                                QuoteRow(
+                                    label = "Price Impact",
+                                    value = String.format(Locale.US, "%.3f%%", quote.priceImpactPct),
+                                )
+                            }
+                            if (quote.topUpRequoted) {
+                                QuoteRow(
+                                    label = "Slippage Guard",
+                                    value = "Auto top-up applied",
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Fetch a live quote to lock exact pay amount and guaranteed merchant output.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
+
+                if (uiState.isBusy && uiState.busyLabel != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LoadingIndicator(modifier = Modifier.size(20.dp))
+                        Text(uiState.busyLabel, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                // Primary Action CTA
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (quote != null) {
+                        OutlinedButton(
+                            onClick = onRequestQuote,
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.height(52.dp),
+                        ) {
+                            Text("↻", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Button(
+                            onClick = onPayInvoice,
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp),
+                        ) {
+                            Text(
+                                text = "Sign & Pay",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onRequestQuote,
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                        ) {
+                            Text(
+                                text = "Get Live Quote",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PayTokenRow(
+    token: LiquidTokenDto,
+    isSelected: Boolean,
+    enabled: Boolean,
+    onSelect: (() -> Unit)?,
+    onInspectXray: () -> Unit,
+) {
+    val symbolLabel = token.symbol.ifBlank { token.name.ifBlank { token.mint.take(4) } }
+    val usdFormatted = token.valueUsd?.toDoubleOrNull()?.let {
+        String.format(Locale.US, "$%.2f", it)
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { mod ->
+                if (enabled && onSelect != null) mod.clickable { onSelect() } else mod
+            },
+        shape = RoundedCornerShape(14.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Circular Token Avatar Badge
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = symbolLabel.take(1).uppercase(),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = symbolLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (isSelected) {
+                        Text(
+                            text = "✓",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Text(
+                    text = "${token.balance} $symbolLabel" + (usdFormatted?.let { " · $it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             Surface(
-                shape = MaterialTheme.shapes.medium,
+                onClick = onInspectXray,
+                shape = RoundedCornerShape(50),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.heightIn(min = 30.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Text(
+                    text = "X-Ray ↗",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BuyerSecondaryFooter(
+    manualUriInput: String,
+    onManualUriChange: (String) -> Unit,
+    onIngestUri: (String) -> Unit,
+    onOpenQrScanner: () -> Unit,
+    cluster: ClusterConfig,
+) {
+    var showPaste by rememberSaveable { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoinGeckoAttributionChip(isOnchainDex = cluster == ClusterConfig.MAINNET)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = { showPaste = !showPaste },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
-                    val fiatPart = invoice.fiatDisplay?.let { "$it → " }.orEmpty()
-                    QuoteRow(
-                        label = "Invoice Bill",
-                        value = "${fiatPart}${invoice.targetUsdcDisplay} USDC",
+                    Text(
+                        text = if (showPaste) "Hide URI" else "Paste URI",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-
-                    val merchantText = if (invoice.skrDomain != null && resolvedPubkey != null) {
-                        "${invoice.skrDomain} (${resolvedPubkey.take(4)}…${resolvedPubkey.takeLast(4)})"
-                    } else {
-                        val m = resolvedPubkey ?: invoice.merchantInput
-                        if (m.endsWith(".skr")) m else "${m.take(6)}…${m.takeLast(6)}"
-                    }
-                    QuoteRow(label = "Merchant", value = merchantText)
-
-                    if (quote != null) {
-                        val payInputFormatted = TapSettleStateMachine.formatRawTokenAmount(
-                            quote.inAmountAtomic,
-                            invoice.selectedTokenDecimals,
-                        )
-                        QuoteRow(
-                            label = "You Pay",
-                            value = "$payInputFormatted ${invoice.selectedTokenSymbol}",
-                            emphasize = true,
-                        )
-
-                        val minReceiptStr = if (quote.routeMode == RouteMode.SOL_DIRECT_DEVNET) {
-                            val solMin = TapSettleStateMachine.formatRawTokenAmount(
-                                quote.minGuaranteedLamports ?: quote.inAmountAtomic,
-                                9,
-                            )
-                            val usdcEq = TapSettleStateMachine.formatRawTokenAmount(quote.minGuaranteedUsdcAtomic, 6)
-                            "$solMin SOL (≈ \$$usdcEq USD)"
-                        } else {
-                            val usdcMin = TapSettleStateMachine.formatRawTokenAmount(quote.minGuaranteedUsdcAtomic, 6)
-                            "$usdcMin USDC"
-                        }
-                        QuoteRow(
-                            label = "Guaranteed Min Receipt",
-                            value = minReceiptStr,
-                            emphasize = true,
-                        )
-
-                        if (quote.priceImpactPct != null && kotlin.math.abs(quote.priceImpactPct) > 0.0001) {
-                            QuoteRow(
-                                label = "Price Impact",
-                                value = String.format(Locale.US, "%.3f%%", quote.priceImpactPct),
-                            )
-                        }
-                        if (quote.topUpRequoted) {
-                            QuoteRow(
-                                label = "Slippage Safety",
-                                value = "Auto top-up applied",
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = if (connectedPubkey == null) {
-                                "Connect your wallet above to generate an exact settlement quote."
-                            } else {
-                                "Tap Refresh Quote to lock exact pay amount and router guarantee."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                }
+                TextButton(
+                    onClick = onOpenQrScanner,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "Scan Another",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
+        }
 
-            if (isBusy && busyLabel != null) {
+        if (showPaste) {
+            OutlinedTextField(
+                value = manualUriInput,
+                onValueChange = onManualUriChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("solana: Pay URI") },
+                placeholder = { Text("solana:<merchant>?amount=18.16&spl-token=...") },
+                textStyle = SolVeltTextStyles.Address,
+                maxLines = 3,
+            )
+            OutlinedButton(
+                onClick = { onIngestUri(manualUriInput.trim()) },
+                enabled = manualUriInput.trim().startsWith("solana:", ignoreCase = true),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Load Invoice URI")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BuyerInvoiceHeaderSummary(
+    invoice: TapSettleInvoice,
+    onScanNew: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    LoadingIndicator(modifier = Modifier.size(22.dp))
-                    Text(busyLabel, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = invoice.invoiceId,
+                        style = SolVeltTextStyles.Address,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    StageBadgePill(stage = invoice.stage)
+                }
+                if (invoice.stage == PaymentStage.FAILED || invoice.stage == PaymentStage.UNDERPAID) {
+                    TextButton(
+                        onClick = onScanNew,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Scan New", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
+            invoice.fiatDisplay?.let {
+                Text(text = it, style = MaterialTheme.typography.headlineMedium)
+            }
+            LifecycleProgressBar(invoice = invoice)
+        }
+    }
+}
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onRequestQuote,
-                    enabled = !isBusy && connectedPubkey != null,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (quote == null) "Get Quote" else "Refresh Quote")
-                }
+@Composable
+private fun StageBadgePill(stage: PaymentStage) {
+    val isBad = stage == PaymentStage.FAILED || stage == PaymentStage.UNDERPAID
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = when {
+            stage == PaymentStage.PAID -> MaterialTheme.semantic.successContainer
+            stage == PaymentStage.UNDERPAID -> MaterialTheme.semantic.warningContainer
+            isBad -> MaterialTheme.colorScheme.errorContainer
+            else -> MaterialTheme.colorScheme.primaryContainer
+        },
+        contentColor = when {
+            stage == PaymentStage.PAID -> MaterialTheme.semantic.onSuccessContainer
+            stage == PaymentStage.UNDERPAID -> MaterialTheme.semantic.onWarningContainer
+            isBad -> MaterialTheme.colorScheme.onErrorContainer
+            else -> MaterialTheme.colorScheme.onPrimaryContainer
+        },
+    ) {
+        Text(
+            text = stage.name,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+        )
+    }
+}
 
-                Button(
-                    onClick = onPayInvoice,
-                    enabled = !isBusy && quote != null && connectedPubkey != null,
-                    shapes = ButtonDefaults.shapes(),
-                    modifier = Modifier.weight(1.25f),
-                ) {
-                    Text("Sign & Pay")
+@Composable
+private fun LifecycleProgressBar(invoice: TapSettleInvoice) {
+    val steps = PaymentStage.LIFECYCLE_STEPS
+    val activeIdx = invoice.stage.stepIndex
+    val isBad = invoice.stage == PaymentStage.FAILED || invoice.stage == PaymentStage.UNDERPAID
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            steps.forEach { step ->
+                val reached = !isBad && activeIdx >= step.stepIndex
+                val segmentColor = when {
+                    invoice.stage == PaymentStage.PAID -> MaterialTheme.semantic.success
+                    isBad -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                    reached -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.outlineVariant
                 }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(segmentColor),
+                )
             }
         }
+        val stepText = when {
+            invoice.stage == PaymentStage.PAID -> "Step 6 of 6 · Verified Paid On-Chain"
+            invoice.stage == PaymentStage.UNDERPAID -> "Verification flagged underpaid delta"
+            invoice.stage == PaymentStage.FAILED -> "Settlement failed or timed out"
+            activeIdx >= 0 -> "Step ${activeIdx + 1} of 6 · ${invoice.stage.label}"
+            else -> invoice.stage.label
+        }
+        Text(
+            text = stepText,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -1307,7 +1840,7 @@ private fun RouterBadgeChip(quote: PosQuoteResponseDto) {
         RouteMode.SOL_DIRECT_DEVNET -> MaterialTheme.semantic.onSandboxContainer
     }
     Surface(
-        shape = MaterialTheme.shapes.small,
+        shape = RoundedCornerShape(50),
         color = container,
         contentColor = content,
     ) {
@@ -1315,95 +1848,8 @@ private fun RouterBadgeChip(quote: PosQuoteResponseDto) {
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
-    }
-}
-
-@Composable
-private fun LifecycleStepperCard(invoice: TapSettleInvoice) {
-    val activeIdx = invoice.stage.stepIndex
-    val isBad = invoice.stage == PaymentStage.FAILED || invoice.stage == PaymentStage.UNDERPAID
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val fiatPart = invoice.fiatDisplay?.let { " · $it" }.orEmpty()
-                Text(
-                    text = "${invoice.invoiceId}$fiatPart",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = when {
-                        invoice.stage == PaymentStage.PAID -> MaterialTheme.semantic.successContainer
-                        invoice.stage == PaymentStage.UNDERPAID -> MaterialTheme.semantic.warningContainer
-                        isBad -> MaterialTheme.colorScheme.errorContainer
-                        else -> MaterialTheme.colorScheme.primaryContainer
-                    },
-                    contentColor = when {
-                        invoice.stage == PaymentStage.PAID -> MaterialTheme.semantic.onSuccessContainer
-                        invoice.stage == PaymentStage.UNDERPAID -> MaterialTheme.semantic.onWarningContainer
-                        isBad -> MaterialTheme.colorScheme.onErrorContainer
-                        else -> MaterialTheme.colorScheme.onPrimaryContainer
-                    },
-                ) {
-                    Text(
-                        text = invoice.stage.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                PaymentStage.LIFECYCLE_STEPS.forEach { step ->
-                    val reached = !isBad && activeIdx >= step.stepIndex
-                    val isCurrent = !isBad && activeIdx == step.stepIndex
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        val dotColor = when {
-                            invoice.stage == PaymentStage.PAID -> MaterialTheme.semantic.success
-                            isBad -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-                            reached -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.outlineVariant
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(if (isCurrent) 12.dp else 9.dp)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = step.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = if (reached) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1436,10 +1882,18 @@ private fun SettlementStatusCard(
         invoice.stage == PaymentStage.CONFIRMED -> MaterialTheme.semantic.onWarningContainer
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val borderColor = when {
+        isPaid -> MaterialTheme.semantic.success.copy(alpha = 0.55f)
+        isUnderpaid -> MaterialTheme.semantic.warning.copy(alpha = 0.55f)
+        isFailed -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
             modifier = Modifier
@@ -1449,22 +1903,22 @@ private fun SettlementStatusCard(
         ) {
             if (isPaid) {
                 Surface(
-                    shape = MaterialTheme.shapes.small,
+                    shape = RoundedCornerShape(50),
                     color = MaterialTheme.semantic.success,
                     contentColor = MaterialTheme.semantic.onSuccess,
                 ) {
                     Text(
-                        text = "VERIFIED PAID ON-CHAIN",
+                        text = "✓ VERIFIED PAID ON-CHAIN",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                     )
                 }
             } else {
                 Text(
                     text = when (invoice.stage) {
                         PaymentStage.UNDERPAID -> "UNDERPAID ON-CHAIN"
-                        PaymentStage.CONFIRMED -> "CONFIRMED (VERIFYING DELTA)"
+                        PaymentStage.CONFIRMED -> "CONFIRMED · VERIFYING DELTA"
                         PaymentStage.FAILED -> "SETTLEMENT FAILED"
                         else -> "VERIFYING ON-CHAIN SETTLEMENT"
                     },
@@ -1487,7 +1941,7 @@ private fun SettlementStatusCard(
                 Text(
                     text = "Confirmed merchant balance delta: +$receivedFmt $unit (required: $requiredFmt $unit)",
                     style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 if (verify.shortfallAtomic != "0") {
                     val shortfallFmt = TapSettleStateMachine.formatRawTokenAmount(verify.shortfallAtomic, decimals)
@@ -1499,7 +1953,7 @@ private fun SettlementStatusCard(
                 verify.slot?.let { slotVal ->
                     val timePart = verify.confirmedAt?.let { " · $it" }.orEmpty()
                     Text(
-                        text = "Confirmed slot #$slotVal$timePart",
+                        text = "Slot #$slotVal$timePart",
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
@@ -1510,7 +1964,7 @@ private fun SettlementStatusCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    LoadingIndicator(modifier = Modifier.size(22.dp))
+                    LoadingIndicator(modifier = Modifier.size(20.dp))
                     Text(busyLabel, style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -1518,8 +1972,8 @@ private fun SettlementStatusCard(
             val explorerUrl = invoice.verifyResult?.explorerUrl?.takeIf { it.isNotBlank() } ?: invoice.explorerUrl
             if (invoice.signature != null && explorerUrl != null) {
                 Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
                     contentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1530,7 +1984,7 @@ private fun SettlementStatusCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "Open on Solana Explorer",
+                            text = "Open on Solana Explorer ↗",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             textDecoration = TextDecoration.Underline,
@@ -1553,6 +2007,7 @@ private fun SettlementStatusCard(
                     OutlinedButton(
                         onClick = onRetryVerify,
                         enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("Re-verify On-Chain")
@@ -1561,6 +2016,7 @@ private fun SettlementStatusCard(
                     OutlinedButton(
                         onClick = onRequestQuote,
                         enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("Retry Quote")
@@ -1570,7 +2026,7 @@ private fun SettlementStatusCard(
                 Button(
                     onClick = onNewInvoice,
                     enabled = !isBusy,
-                    shapes = ButtonDefaults.shapes(),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(if (isPaid) "New Invoice" else "Reset")
@@ -1584,6 +2040,7 @@ private fun SettlementStatusCard(
 private fun QuoteRow(
     label: String,
     value: String,
+    valueColor: androidx.compose.ui.graphics.Color? = null,
     emphasize: Boolean = false,
 ) {
     Row(
@@ -1599,8 +2056,8 @@ private fun QuoteRow(
         Text(
             text = value,
             style = if (emphasize) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
-            fontWeight = if (emphasize) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (emphasize) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (emphasize) FontWeight.Bold else FontWeight.Medium,
+            color = valueColor ?: if (emphasize) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -1610,13 +2067,12 @@ private fun ErrorBanner(
     message: String,
     onDismiss: () -> Unit,
 ) {
-    OutlinedCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
     ) {
         Row(
             modifier = Modifier
@@ -1651,8 +2107,8 @@ private fun formatLiveTypedAmount(currency: FiatCurrency, rawInput: String): Str
     }
 }
 
-@Preview(name = "Merchant POS Light", showBackground = true)
 @Preview(name = "Merchant POS Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Merchant POS Light", showBackground = true)
 @Composable
 private fun TapSettleMerchantPreview() {
     SolVeltTheme {
@@ -1698,36 +2154,25 @@ private fun TapSettleMerchantPreview() {
     }
 }
 
-@Preview(name = "Buyer Verified Paid Light", showBackground = true)
-@Preview(name = "Buyer Verified Paid Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Buyer Checkout Dark", uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Buyer Checkout Light", showBackground = true)
 @Composable
-private fun TapSettlePaidPreview() {
+private fun TapSettleBuyerCheckoutPreview() {
     SolVeltTheme {
         Surface {
             val invoice = TapSettleInvoice(
-                invoiceId = "SV-88A1C2",
+                invoiceId = "SV-F415E2",
                 cluster = ClusterConfig.DEVNET,
                 merchantInput = DEMO_MERCHANT_ADDRESS,
                 resolvedMerchantPubkey = DEMO_MERCHANT_ADDRESS,
                 fiatCurrency = FiatCurrency.NGN,
-                fiatAmount = 25000.0,
-                fiatDisplay = "₦25,000",
-                targetUsdcDisplay = "18.164909",
-                targetUsdcAtomic = "18164909",
-                usdcRateAtCreation = 1376.28,
-                solanaPayUri = "solana:$DEMO_MERCHANT_ADDRESS?amount=18.164909&spl-token=${ClusterConfig.DEVNET.usdcMint}&label=SolVelt&memo=SV-88A1C2",
-                stage = PaymentStage.PAID,
-                signature = "5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW",
-                explorerUrl = "https://explorer.solana.com/tx/5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW?cluster=devnet",
-                verifyResult = VerifyReceiptResponseDto(
-                    status = VerifyReceiptStatus.PAID,
-                    receivedAtomic = "18164909",
-                    shortfallAtomic = "0",
-                    slot = 345120001L,
-                    confirmedAt = "2026-12-13T18:10:00Z",
-                    explorerUrl = "https://explorer.solana.com/tx/5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW?cluster=devnet",
-                ),
-                statusMessage = "Verified on-chain: merchant received +18.164909 USDC.",
+                fiatAmount = 50000.0,
+                fiatDisplay = "₦50,000",
+                targetUsdcDisplay = "36.335375",
+                targetUsdcAtomic = "36335375",
+                usdcRateAtCreation = 1376.07,
+                solanaPayUri = "solana:$DEMO_MERCHANT_ADDRESS?amount=36.335375&spl-token=${ClusterConfig.DEVNET.usdcMint}&label=SolVelt&memo=SV-F415E2",
+                stage = PaymentStage.CREATED,
             )
             TapSettleScreen(
                 uiState = TapSettleUiState(
@@ -1735,7 +2180,7 @@ private fun TapSettlePaidPreview() {
                     invoice = invoice,
                 ),
                 cluster = ClusterConfig.DEVNET,
-                wallet = WalletUiState.Connected("Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU", "tok"),
+                wallet = WalletUiState.Disconnected,
                 onSelectMode = {},
                 onRefreshRates = {},
                 onSelectCurrency = {},
