@@ -1,5 +1,15 @@
 package com.solvelt.app.ui
 
+import android.content.ClipData
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,23 +21,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -35,7 +50,16 @@ import androidx.compose.ui.unit.dp
 import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solvelt.app.TestTxState
 import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.ui.DataAttribution
+import com.solvelt.app.core.ui.DataProvider
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.ui.components.ClusterTogglePill
+import com.solvelt.app.ui.components.SplitActionButton
+import com.solvelt.app.ui.theme.SolVeltMotion
+import com.solvelt.app.ui.theme.SolVeltTextStyles
+import com.solvelt.app.ui.theme.semantic
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class Tab(val title: String, val glyph: String) {
     TapSettle("TapSettle", "◎"),
@@ -60,6 +84,7 @@ fun SolVeltApp(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             ClusterTogglePill(
                 selected = cluster,
@@ -97,34 +122,33 @@ fun SolVeltApp(
                 onDismissError = onDismissError,
             )
 
-            when (tabs[selectedTab]) {
-                Tab.TapSettle -> {
-                    PlaceholderTab("TapSettle", "USDC invoicing and tap-to-settle. Coming in a later phase.")
-                    DevnetTestCard(cluster, wallet, testTx, onTestSignAndBroadcast)
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    val direction = if (targetState > initialState) 1 else -1
+                    (fadeIn(SolVeltMotion.effects()) +
+                        slideInHorizontally(SolVeltMotion.spatial()) { it / 8 * direction }) togetherWith
+                        (fadeOut(SolVeltMotion.effects()) +
+                            slideOutHorizontally(SolVeltMotion.spatial()) { -it / 8 * direction })
+                },
+                label = "tabContent",
+            ) { tabIndex ->
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    when (tabs[tabIndex]) {
+                        Tab.TapSettle -> {
+                            PlaceholderTab("TapSettle", "USDC invoicing and tap-to-settle. Coming in a later phase.")
+                            DevnetTestCard(cluster, wallet, testTx, onTestSignAndBroadcast)
+                        }
+                        Tab.LensRug -> {
+                            PlaceholderTab("LensRug", "Token safety lens. Coming in a later phase.")
+                            DataAttribution(setOf(DataProvider.GeckoTerminal, DataProvider.CoinGecko))
+                        }
+                        Tab.Pulse -> {
+                            PlaceholderTab("Pulse", "Market pulse. Coming in a later phase.")
+                            DataAttribution(setOf(DataProvider.CoinGecko))
+                        }
+                    }
                 }
-                Tab.LensRug -> PlaceholderTab("LensRug", "Token safety lens. Coming in a later phase.")
-                Tab.Pulse -> PlaceholderTab("Pulse", "Market pulse. Coming in a later phase.")
-            }
-        }
-    }
-}
-
-/** Top pill toggling between Devnet Sandbox and Mainnet. */
-@Composable
-fun ClusterTogglePill(
-    selected: ClusterConfig,
-    onSelect: (ClusterConfig) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val options = ClusterConfig.entries
-    SingleChoiceSegmentedButtonRow(modifier = modifier) {
-        options.forEachIndexed { index, option ->
-            SegmentedButton(
-                selected = option == selected,
-                onClick = { onSelect(option) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-            ) {
-                Text(option.label)
             }
         }
     }
@@ -137,7 +161,19 @@ private fun WalletCard(
     onDisconnect: () -> Unit,
     onDismissError: () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    val pubkey = when (wallet) {
+        is WalletUiState.Connected -> wallet.pubkey
+        is WalletUiState.Signing -> wallet.pubkey
+        is WalletUiState.Error -> wallet.pubkey
+        WalletUiState.Disconnected -> null
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(SolVeltMotion.spatial()),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -145,28 +181,28 @@ private fun WalletCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            val pubkey = when (wallet) {
-                is WalletUiState.Connected -> wallet.pubkey
-                is WalletUiState.Signing -> wallet.pubkey
-                is WalletUiState.Error -> wallet.pubkey
-                WalletUiState.Disconnected -> null
-            }
-
-            if (pubkey == null) {
-                SeekerConnectButton(onClick = onConnect)
-            } else {
-                Text(
-                    text = "Connected: ${pubkey.take(4)}…${pubkey.takeLast(4)}",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                OutlinedButton(
-                    onClick = onDisconnect,
-                    enabled = wallet !is WalletUiState.Signing,
-                ) { Text("Disconnect") }
+            AnimatedContent(
+                targetState = pubkey,
+                transitionSpec = {
+                    (fadeIn(SolVeltMotion.effects()) + scaleIn(SolVeltMotion.spatial(), initialScale = 0.92f)) togetherWith
+                        (fadeOut(SolVeltMotion.effects()) + scaleOut(SolVeltMotion.effects(), targetScale = 0.92f))
+                },
+                label = "walletAction",
+            ) { key ->
+                if (key == null) {
+                    SeekerConnectButton(onClick = onConnect)
+                } else {
+                    ConnectedActions(
+                        pubkey = key,
+                        busy = wallet is WalletUiState.Signing,
+                        onDisconnect = onDisconnect,
+                    )
+                }
             }
 
             when (wallet) {
-                is WalletUiState.Signing -> Text("Waiting for wallet…", style = MaterialTheme.typography.bodySmall)
+                is WalletUiState.Signing ->
+                    Text("Waiting for wallet…", style = MaterialTheme.typography.bodySmall)
                 is WalletUiState.Error -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = wallet.message,
@@ -183,6 +219,53 @@ private fun WalletCard(
 }
 
 @Composable
+private fun ConnectedActions(
+    pubkey: String,
+    busy: Boolean,
+    onDisconnect: () -> Unit,
+) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500)
+            copied = false
+        }
+    }
+
+    val short = "${pubkey.take(4)}…${pubkey.takeLast(4)}"
+    SplitActionButton(
+        label = if (copied) "Copied" else "Connected · $short",
+        onClick = {
+            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Wallet address", pubkey))) }
+            copied = true
+        },
+        enabled = !busy,
+        menuContentDescription = "Wallet actions",
+        menuContent = { dismiss ->
+            DropdownMenuItem(
+                text = { Text("Copy address") },
+                onClick = {
+                    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Wallet address", pubkey))) }
+                    copied = true
+                    dismiss()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Disconnect") },
+                colors = MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error),
+                onClick = {
+                    dismiss()
+                    onDisconnect()
+                },
+            )
+        },
+    )
+}
+
+@Composable
 private fun DevnetTestCard(
     cluster: ClusterConfig,
     wallet: WalletUiState,
@@ -194,7 +277,12 @@ private fun DevnetTestCard(
         wallet is WalletUiState.Connected &&
         testTx !is TestTxState.Working
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(SolVeltMotion.spatial()),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -205,10 +293,15 @@ private fun DevnetTestCard(
             Text(
                 "Sends 0.0001 SOL from your wallet to itself on Devnet, signed with signTransactions and broadcast by the app.",
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button(onClick = onRun, enabled = canRun) { Text("Test Devnet Sign & Broadcast") }
             if (cluster != ClusterConfig.DEVNET) {
-                Text("Switch to Devnet Sandbox to run this test.", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Switch to Devnet Sandbox to run this test.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             when (testTx) {
@@ -220,12 +313,16 @@ private fun DevnetTestCard(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 is TestTxState.Success -> {
-                    Text("Confirmed submission. Signature:", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Submitted. Signature:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.semantic.success,
+                    )
                     Text(
                         text = testTx.signature,
                         color = MaterialTheme.colorScheme.primary,
                         textDecoration = TextDecoration.Underline,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolVeltTextStyles.Address,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { uriHandler.openUri(testTx.explorerUrl) },
@@ -245,7 +342,12 @@ private fun PlaceholderTab(title: String, subtitle: String) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.headlineSmall)
-        Text(subtitle, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        Text(title, style = MaterialTheme.typography.headlineMedium)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
