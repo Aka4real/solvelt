@@ -3,6 +3,7 @@ import type { Cluster, Env } from "../types.js";
 
 const DEFAULT_MAINNET_RPC = "https://api.mainnet-beta.solana.com";
 const DEFAULT_DEVNET_RPC = "https://api.devnet.solana.com";
+const FALLBACK_DEVNET_RPCS = ["https://devnet.rpcpool.com"];
 
 export const ALLOWED_RPC_METHODS = new Set<string>([
   "getLatestBlockhash",
@@ -18,11 +19,19 @@ export const ALLOWED_RPC_METHODS = new Set<string>([
   "isBlockhashValid",
 ]);
 
-export function rpcUrlForCluster(env: Env, cluster: Cluster): string {
+export function rpcUrlsForCluster(env: Env, cluster: Cluster): string[] {
   if (cluster === "mainnet") {
-    return env.SOLANA_MAINNET_RPC_URL?.trim() || DEFAULT_MAINNET_RPC;
+    return [env.SOLANA_MAINNET_RPC_URL?.trim() || DEFAULT_MAINNET_RPC];
   }
-  return env.SOLANA_DEVNET_RPC_URL?.trim() || DEFAULT_DEVNET_RPC;
+  const configured = env.SOLANA_DEVNET_RPC_URL?.trim();
+  if (configured) {
+    return [configured];
+  }
+  return [DEFAULT_DEVNET_RPC, ...FALLBACK_DEVNET_RPCS];
+}
+
+export function rpcUrlForCluster(env: Env, cluster: Cluster): string {
+  return rpcUrlsForCluster(env, cluster)[0];
 }
 
 export interface JsonRpcRequest {
@@ -78,23 +87,46 @@ export async function forwardRpcCall(
     };
   }
 
-  const rpcUrl = rpcUrlForCluster(env, cluster);
-  try {
-    const res = await fetch(rpcUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        jsonrpc: req.jsonrpc ?? "2.0",
-        id: req.id ?? 1,
-        method: req.method,
-        params: req.params ?? [],
-      }),
-    });
-    const text = await res.text();
+  const rpcUrls = rpcUrlsForCluster(env, cluster);
+  const secrets = [env.SOLANA_MAINNET_RPC_URL, env.SOLANA_DEVNET_RPC_URL];
+  const serializedBody = JSON.stringify({
+    jsonrpc: req.jsonrpc ?? "2.0",
+    id: req.id ?? 1,
+    method: req.method,
+    params: req.params ?? [],
+  });
+
+  for (let i = 0; i < rpcUrls.length; i++) {
+    const rpcUrl = rpcUrls[i];
+    const hasFallback = i < rpcUrls.length - 1;
     try {
-      const json = JSON.parse(text);
-      return { status: res.status, body: json };
-    } catch {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: serializedBody,
+      });
+      const text = await res.text();
+      let parsed: JsonRpcResponse | null = null;
+      try {
+        parsed = JSON.parse(text) as JsonRpcResponse;
+      } catch {
+        parsed = null;
+      }
+
+      const isTransientOrBlocked =
+        res.status === 403 ||
+        res.status === 429 ||
+        res.status >= 500 ||
+        parsed?.error?.code === 403;
+
+      if (isTransientOrBlocked && hasFallback) {
+        continue;
+      }
+
+      if (parsed !== null) {
+        return { status: res.status, body: parsed };
+      }
+
       return {
         status: res.ok ? 502 : res.status,
         body: {
@@ -102,30 +134,36 @@ export async function forwardRpcCall(
           id: req.id ?? null,
           error: {
             code: -32000,
-            message: redactErrorMessage(`Upstream RPC HTTP ${res.status}`, [
-              env.SOLANA_MAINNET_RPC_URL,
-              env.SOLANA_DEVNET_RPC_URL,
-            ]),
+            message: redactErrorMessage(`Upstream RPC HTTP ${res.status}`, secrets),
+          },
+        },
+      };
+    } catch (err) {
+      if (hasFallback) {
+        continue;
+      }
+      return {
+        status: 502,
+        body: {
+          jsonrpc: "2.0",
+          id: req.id ?? null,
+          error: {
+            code: -32000,
+            message: redactErrorMessage(err, secrets),
           },
         },
       };
     }
-  } catch (err) {
-    return {
-      status: 502,
-      body: {
-        jsonrpc: "2.0",
-        id: req.id ?? null,
-        error: {
-          code: -32000,
-          message: redactErrorMessage(err, [
-            env.SOLANA_MAINNET_RPC_URL,
-            env.SOLANA_DEVNET_RPC_URL,
-          ]),
-        },
-      },
-    };
   }
+
+  return {
+    status: 502,
+    body: {
+      jsonrpc: "2.0",
+      id: req.id ?? null,
+      error: { code: -32000, message: "No RPC upstream available" },
+    },
+  };
 }
 
 async function internalRpc<T>(env: Env, cluster: Cluster, method: string, params: unknown[]): Promise<T> {

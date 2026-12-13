@@ -10,6 +10,12 @@ import org.json.JSONObject
 
 class SolanaRpcException(message: String) : Exception(message)
 
+data class SignatureStatusInfo(
+    val confirmed: Boolean,
+    val error: String?,
+    val confirmationStatus: String?,
+)
+
 /** Minimal JSON-RPC client. Mainnet URLs point at the SolVelt proxy, never a keyed RPC. */
 class SolanaRpc(private val rpcUrl: String) {
 
@@ -28,6 +34,49 @@ class SolanaRpc(private val rpcUrl: String) {
             .put(Base64.getEncoder().encodeToString(signedTx))
             .put(options)
         return call("sendTransaction", params) as String
+    }
+
+    /** Sums SPL token base-unit balance for [ownerAddress] and [mintAddress] at `confirmed` commitment. */
+    suspend fun getTokenBalanceRaw(ownerAddress: String, mintAddress: String): Long {
+        val params = JSONArray()
+            .put(ownerAddress)
+            .put(JSONObject().put("mint", mintAddress))
+            .put(JSONObject().put("encoding", "jsonParsed").put("commitment", "confirmed"))
+        val result = call("getTokenAccountsByOwner", params) as? JSONObject ?: return 0L
+        val accounts = result.optJSONArray("value") ?: return 0L
+        var total = 0L
+        for (i in 0 until accounts.length()) {
+            val amountStr = accounts.optJSONObject(i)
+                ?.optJSONObject("account")
+                ?.optJSONObject("data")
+                ?.optJSONObject("parsed")
+                ?.optJSONObject("info")
+                ?.optJSONObject("tokenAmount")
+                ?.optString("amount")
+            val parsed = amountStr?.toLongOrNull()
+            if (parsed != null) {
+                total += parsed
+            }
+        }
+        return total
+    }
+
+    /** Checks confirmation status for [signature] via `getSignatureStatuses`. */
+    suspend fun getSignatureStatus(signature: String): SignatureStatusInfo {
+        val params = JSONArray()
+            .put(JSONArray().put(signature))
+            .put(JSONObject().put("searchTransactionHistory", true))
+        val result = call("getSignatureStatuses", params) as? JSONObject
+        val statusObj = result?.optJSONArray("value")?.optJSONObject(0)
+            ?: return SignatureStatusInfo(confirmed = false, error = null, confirmationStatus = null)
+        val errObj = statusObj.opt("err")?.takeUnless { it == JSONObject.NULL }
+        val confStatus = statusObj.optString("confirmationStatus").takeIf { it.isNotBlank() }
+        val confirmed = errObj == null && (confStatus == "confirmed" || confStatus == "finalized")
+        return SignatureStatusInfo(
+            confirmed = confirmed,
+            error = errObj?.toString(),
+            confirmationStatus = confStatus,
+        )
     }
 
     private suspend fun call(method: String, params: JSONArray): Any = withContext(Dispatchers.IO) {

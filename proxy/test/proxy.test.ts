@@ -707,4 +707,45 @@ describe("SolVelt Phase 2 Proxy", () => {
     expect(resolveTokenBalance(null, "1250000", 6)).toBe("1.25");
     expect(resolveTokenBalance("3.5", "9999999", 6)).toBe("3.5");
   });
+
+  it("fails over Devnet RPC from api.devnet.solana.com 403 block to devnet.rpcpool.com", async () => {
+    const env = makeEnv({ SOLANA_DEVNET_RPC_URL: undefined });
+    const calledUrls: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url === "https://api.devnet.solana.com") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            error: { code: 403, message: "Your IP or provider is blocked from this endpoint" },
+            id: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://devnet.rpcpool.com") {
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: 532591200 }), {
+          status: 200,
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch;
+
+    const res = await app.request(
+      "/rpc?cluster=devnet",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSlot", params: [] }),
+      },
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { result: number };
+    expect(json.result).toBe(532591200);
+    expect(calledUrls).toEqual(["https://api.devnet.solana.com", "https://devnet.rpcpool.com"]);
+  });
 });

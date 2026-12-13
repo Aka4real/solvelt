@@ -57,9 +57,14 @@ import androidx.compose.ui.unit.dp
 import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solvelt.app.TestTxState
 import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.proxy.FiatCurrency
 import com.solvelt.app.core.ui.DataAttribution
 import com.solvelt.app.core.ui.DataProvider
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.tapsettle.MerchantTargetMode
+import com.solvelt.app.feature.tapsettle.PaymentAsset
+import com.solvelt.app.feature.tapsettle.TapSettleScreen
+import com.solvelt.app.feature.tapsettle.TapSettleUiState
 import com.solvelt.app.ui.components.ClusterTogglePill
 import com.solvelt.app.ui.components.LensRugIcon
 import com.solvelt.app.ui.components.PulseIcon
@@ -70,6 +75,23 @@ import com.solvelt.app.ui.theme.SolVeltTheme
 import com.solvelt.app.ui.theme.semantic
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+data class TapSettleCallbacks(
+    val onRefreshRates: () -> Unit = {},
+    val onSelectCurrency: (FiatCurrency) -> Unit = {},
+    val onAmountChange: (String) -> Unit = {},
+    val onSelectPreset: (Long) -> Unit = {},
+    val onSelectMerchantMode: (MerchantTargetMode) -> Unit = {},
+    val onCustomMerchantChange: (String) -> Unit = {},
+    val onCreateInvoice: () -> Unit = {},
+    val onSelectPaymentAsset: (PaymentAsset) -> Unit = {},
+    val onSwitchToDemoMerchant: () -> Unit = {},
+    val onRequestQuote: () -> Unit = {},
+    val onPayInvoice: () -> Unit = {},
+    val onRetryVerify: () -> Unit = {},
+    val onResetInvoice: () -> Unit = {},
+    val onDismissError: () -> Unit = {},
+)
 
 private enum class Tab(val title: String) {
     TapSettle("TapSettle"),
@@ -82,6 +104,8 @@ fun SolVeltApp(
     wallet: WalletUiState,
     cluster: ClusterConfig,
     testTx: TestTxState,
+    tapSettle: TapSettleUiState = TapSettleUiState(),
+    tapSettleCallbacks: TapSettleCallbacks = TapSettleCallbacks(),
     onSelectCluster: (ClusterConfig) -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
@@ -154,8 +178,26 @@ fun SolVeltApp(
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     when (tabs[tabIndex]) {
                         Tab.TapSettle -> {
-                            PlaceholderTab("TapSettle", "USDC invoicing and tap-to-settle. Coming in a later phase.")
-                            DevnetTestCard(cluster, wallet, testTx, onTestSignAndBroadcast)
+                            TapSettleScreen(
+                                uiState = tapSettle,
+                                cluster = cluster,
+                                wallet = wallet,
+                                onRefreshRates = tapSettleCallbacks.onRefreshRates,
+                                onSelectCurrency = tapSettleCallbacks.onSelectCurrency,
+                                onAmountChange = tapSettleCallbacks.onAmountChange,
+                                onSelectPreset = tapSettleCallbacks.onSelectPreset,
+                                onSelectMerchantMode = tapSettleCallbacks.onSelectMerchantMode,
+                                onCustomMerchantChange = tapSettleCallbacks.onCustomMerchantChange,
+                                onCreateInvoice = tapSettleCallbacks.onCreateInvoice,
+                                onSelectPaymentAsset = tapSettleCallbacks.onSelectPaymentAsset,
+                                onSwitchToDemoMerchant = tapSettleCallbacks.onSwitchToDemoMerchant,
+                                onRequestQuote = tapSettleCallbacks.onRequestQuote,
+                                onPayInvoice = tapSettleCallbacks.onPayInvoice,
+                                onRetryVerify = tapSettleCallbacks.onRetryVerify,
+                                onResetInvoice = tapSettleCallbacks.onResetInvoice,
+                                onDismissError = tapSettleCallbacks.onDismissError,
+                            )
+                            CollapsibleDevnetTestCard(cluster, wallet, testTx, onTestSignAndBroadcast)
                         }
                         Tab.LensRug -> {
                             PlaceholderTab("LensRug", "Token safety lens. Coming in a later phase.")
@@ -298,6 +340,37 @@ private fun ConnectedActions(
             )
         },
     )
+}
+
+@Composable
+private fun CollapsibleDevnetTestCard(
+    cluster: ClusterConfig,
+    wallet: WalletUiState,
+    testTx: TestTxState,
+    onRun: () -> Unit,
+) {
+    if (cluster != ClusterConfig.DEVNET && testTx == TestTxState.Idle) return
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TextButton(
+            onClick = { expanded = !expanded },
+            modifier = Modifier.align(Alignment.Start),
+        ) {
+            Text(
+                text = if (expanded) "Hide Wallet Spine Diagnostic" else "Wallet Spine Diagnostic (Devnet 0.0001 SOL)",
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        if (expanded || testTx != TestTxState.Idle) {
+            DevnetTestCard(cluster, wallet, testTx, onRun)
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
