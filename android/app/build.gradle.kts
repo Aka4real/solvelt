@@ -28,8 +28,8 @@ android {
     defaultConfig {
         applicationId = "com.solvelt.app"
         minSdk = 26
-        targetSdk = 37
-        versionCode = 4
+        targetSdk = 36
+        versionCode = 5
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -105,6 +105,7 @@ dependencies {
     implementation(libs.mlkit.barcode.scanning)
     implementation(libs.mlkit.text.recognition)
     implementation(libs.multimult)
+    implementation(libs.mwa.clientlib)
     implementation(libs.seeker.connect)
     implementation(libs.seeker.connect.compose)
     implementation(libs.zxing.core)

@@ -53,11 +53,13 @@
 # ---- Seeker Connect & Mobile Wallet Adapter --------------------------------------------
 -keep class com.solanamobile.seekerconnect.** { *; }
 -keep class com.solana.mobilewalletadapter.** { *; }
+-keep class com.neovisionaries.ws.client.** { *; }
 -keep class * extends android.os.Parcelable {
     public static final android.os.Parcelable$Creator *;
 }
 -dontwarn com.solanamobile.**
 -dontwarn com.solana.mobilewalletadapter.**
+-dontwarn com.neovisionaries.ws.client.**
 
 # ---- CameraX ----------------------------------------------------------------------------
 -keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }

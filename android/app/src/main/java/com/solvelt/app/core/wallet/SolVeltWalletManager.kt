@@ -11,7 +11,6 @@ import com.solanamobile.seekerconnect.SeekerConnectConfig
 import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solanamobile.seekerconnect.SeekerSignInPayload
 import com.solanamobile.seekerconnect.SeekerSignInResult
-import com.solanamobile.seekerconnect.android.MwaSeekerLink
 import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
 import com.solvelt.app.core.cluster.ClusterConfig
@@ -27,6 +26,9 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** Returned when a wallet operation is already in flight so callers ignore duplicate taps quietly. */
+class WalletBusyException : Exception("Wallet interaction already in progress")
 
 sealed interface WalletUiState {
     data object Disconnected : WalletUiState
@@ -83,29 +85,27 @@ class SolVeltWalletManager(
     }
 
     /** Authorizes with the wallet (or reuses the cached session). Launch from the activity's lifecycleScope. */
-    suspend fun connect(activity: ComponentActivity): Result<Unit> = gate.withLock {
-        _state.value = WalletUiState.Connecting
+    suspend fun connect(activity: ComponentActivity): Result<Unit> {
+        if (!gate.tryLock()) return Result.failure(WalletBusyException())
         try {
-            try {
+            _state.value = WalletUiState.Connecting
+            return try {
                 client.connect(activity)
-            } catch (first: SeekerConnectException) {
-                // The local MWA socket handshake can fail transiently (wallet cold start); retry once.
-                if (first.code.name != "ASSOCIATION_FAILED") throw first
-                Log.w(TAG, "connect association failed, retrying once")
-                client.connect(activity)
+                restoreConnected()
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                restoreConnected()
+                throw e
+            } catch (e: SeekerConnectException) {
+                handleFailure(e, "connect")
+                Result.failure(e)
+            } catch (e: Exception) {
+                Log.w(TAG, "connect failed", e)
+                _state.value = WalletUiState.Error(e.message ?: "Wallet connection failed", currentPubkey())
+                Result.failure(e)
             }
-            restoreConnected()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            restoreConnected()
-            throw e
-        } catch (e: SeekerConnectException) {
-            handleFailure(e, "connect")
-            Result.failure(e)
-        } catch (e: Exception) {
-            Log.w(TAG, "connect failed", e)
-            _state.value = WalletUiState.Error(e.message ?: "Wallet connection failed", currentPubkey())
-            Result.failure(e)
+        } finally {
+            gate.unlock()
         }
     }
 
@@ -116,22 +116,27 @@ class SolVeltWalletManager(
     suspend fun signIn(
         activity: ComponentActivity,
         payload: SeekerSignInPayload,
-    ): Result<SeekerSignInResult> = gate.withLock {
-        _state.value = WalletUiState.Connecting
+    ): Result<SeekerSignInResult> {
+        if (!gate.tryLock()) return Result.failure(WalletBusyException())
         try {
-            val result = client.signIn(activity, payload)
-            restoreConnected()
-            Result.success(result)
-        } catch (e: CancellationException) {
-            restoreConnected()
-            throw e
-        } catch (e: SeekerConnectException) {
-            handleFailure(e, "signIn")
-            Result.failure(e)
-        } catch (e: Exception) {
-            Log.w(TAG, "signIn failed", e)
-            _state.value = WalletUiState.Error(e.message ?: "Wallet sign-in failed", currentPubkey())
-            Result.failure(e)
+            _state.value = WalletUiState.Connecting
+            return try {
+                val result = client.signIn(activity, payload)
+                restoreConnected()
+                Result.success(result)
+            } catch (e: CancellationException) {
+                restoreConnected()
+                throw e
+            } catch (e: SeekerConnectException) {
+                handleFailure(e, "signIn")
+                Result.failure(e)
+            } catch (e: Exception) {
+                Log.w(TAG, "signIn failed", e)
+                _state.value = WalletUiState.Error(e.message ?: "Wallet sign-in failed", currentPubkey())
+                Result.failure(e)
+            }
+        } finally {
+            gate.unlock()
         }
     }
 
@@ -173,8 +178,7 @@ class SolVeltWalletManager(
      */
     suspend fun signTransaction(activity: ComponentActivity, unsignedTxBytes: ByteArray): Result<ByteArray> =
         gate.withLock {
-            val current = _state.value
-            val pubkey = (current as? WalletUiState.Connected)?.pubkey
+            val pubkey = currentPubkey()
                 ?: return@withLock Result.failure(IllegalStateException("Wallet is not connected"))
 
             _state.value = WalletUiState.Signing(pubkey)
@@ -206,7 +210,7 @@ class SolVeltWalletManager(
             identity = DappIdentity(APP_NAME, APP_URI, APP_ICON),
             chain = cluster.seekerChain,
         ),
-        MwaSeekerLink(application),
+        SolVeltMwaSeekerLink(application),
         SharedPreferencesAuthorizationCache(application, "solvelt_auth_${cluster.name}"),
         dialogs,
     )
@@ -256,7 +260,7 @@ class SolVeltWalletManager(
 
     private fun handleFailure(e: SeekerConnectException, op: String) {
         val code = e.code.name
-        Log.w(TAG, "$op failed: $code")
+        Log.w(TAG, "$op failed: code=${e.code}, msg=${e.message}", e.cause)
         if (code == "CANCELLED") {
             // The user closed the overlay. Normal outcome, not an error.
             restoreConnected()
@@ -270,7 +274,9 @@ class SolVeltWalletManager(
         "NO_WALLET_FOUND" -> "No Solana wallet found on this device."
         "AUTHORIZATION_DECLINED" -> "Wallet authorization was declined."
         "REQUEST_DECLINED" -> "The wallet declined the request."
-        "ASSOCIATION_FAILED" -> "Could not reach the wallet. Try again."
+        "ASSOCIATION_FAILED" ->
+            "Could not reach the wallet. Make sure your wallet is unlocked — " +
+                "if it was already open in the background, swipe it closed from recent apps and tap Connect again."
         "SESSION_CLOSED" -> "The wallet session closed before the request completed. Nothing was broadcast."
         else -> "Wallet error ($code)."
     }

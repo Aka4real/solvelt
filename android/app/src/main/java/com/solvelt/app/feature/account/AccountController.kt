@@ -18,6 +18,7 @@ import com.solvelt.app.core.network.UpdateUserProfileRequestDto
 import com.solvelt.app.core.network.WalletVerifyRequestDto
 import com.solvelt.app.core.solana.SolanaPda
 import com.solvelt.app.core.wallet.SolVeltWalletManager
+import com.solvelt.app.core.wallet.WalletBusyException
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.feature.tapsettle.TapSettleUri
 import java.util.Base64
@@ -291,7 +292,7 @@ class AccountController(
                 _state.update { it.copy(busyLabel = "Approve sign-in in your wallet…") }
                 val siws = wallet.signIn(host, payload).getOrElse { err ->
                     val seekerErr = err as? SeekerConnectException
-                    if (seekerErr?.code == SeekerConnectException.Code.CANCELLED) {
+                    if (err is WalletBusyException || seekerErr?.code == SeekerConnectException.Code.CANCELLED) {
                         _state.update { it.copy(isBusy = false, busyLabel = null) }
                     } else {
                         _state.update {
