@@ -29,7 +29,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.SolVelt">
+            android:theme="@style/Theme.SolVelt.Starting">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

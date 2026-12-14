@@ -82,9 +82,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _testTx = MutableStateFlow<TestTxState>(TestTxState.Idle)
     val testTx: StateFlow<TestTxState> = _testTx.asStateFlow()
 
+    private val _shouldShowLaunchOverlay = MutableStateFlow(true)
+    val shouldShowLaunchOverlay: StateFlow<Boolean> = _shouldShowLaunchOverlay.asStateFlow()
+
     override fun onCleared() {
         api.close()
         super.onCleared()
+    }
+
+    fun markLaunchAnimationComplete() {
+        _shouldShowLaunchOverlay.value = false
     }
 
     fun selectTab(tab: SolVeltTab) {
