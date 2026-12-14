@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { redactErrorMessage, resolveCluster, usdcMintForCluster } from "./constants.js";
+import { authRoutes } from "./routes/auth.js";
 import { fiatRoutes } from "./routes/fiat.js";
 import { identityRoutes } from "./routes/identity.js";
 import { rwasRoutes } from "./routes/rwas.js";
 import { posRoutes } from "./routes/pos.js";
+import { profileRoutes } from "./routes/profile.js";
 import { pulseRoutes } from "./routes/pulse.js";
 import { rpcRoutes } from "./routes/rpc.js";
 import { wellKnownRoutes } from "./routes/wellKnown.js";
@@ -32,6 +34,7 @@ app.get("/healthz", async (c) => {
     ok: true,
     clusters: ["devnet", "mainnet-beta"],
     rwaWhitelistCount,
+    d1Configured: Boolean(c.env?.SOLVELT_DB),
     timestamp: new Date().toISOString(),
   });
 });
@@ -54,5 +57,7 @@ app.route("/", xrayRoutes);
 app.route("/", pulseRoutes);
 app.route("/", identityRoutes);
 app.route("/", rwasRoutes);
+app.route("/", authRoutes);
+app.route("/", profileRoutes);
 
 export default app;

@@ -46,6 +46,7 @@ import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.account.UserProfile
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.semantic
 import java.util.Locale
@@ -56,6 +57,7 @@ fun PulseScreen(
     uiState: PulseUiState,
     wallet: WalletUiState,
     cluster: ClusterConfig,
+    userProfile: UserProfile? = null,
     onConnect: () -> Unit = {},
     onRefresh: () -> Unit,
     onOpenTokenInLensRug: (mint: String, sourceLabel: String) -> Unit,
@@ -94,6 +96,7 @@ fun PulseScreen(
         IdentityHeaderCard(
             uiState = uiState,
             pubkey = connectedPubkey,
+            userProfile = userProfile,
             cluster = cluster,
             onRefresh = onRefresh,
         )
@@ -188,6 +191,7 @@ private fun DisconnectedPulseCard(
 private fun IdentityHeaderCard(
     uiState: PulseUiState,
     pubkey: String,
+    userProfile: UserProfile?,
     cluster: ClusterConfig,
     onRefresh: () -> Unit,
 ) {
@@ -203,6 +207,20 @@ private fun IdentityHeaderCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val greetingName = userProfile?.fullName?.trim()?.takeIf { it.isNotBlank() }
+                ?: userProfile?.displayHandle?.trim()?.takeIf { it.isNotBlank() }
+            if (greetingName != null) {
+                val handlePart = userProfile?.displayHandle?.trim()?.takeIf { it.isNotBlank() && it != greetingName }
+                Text(
+                    text = if (handlePart != null) "Welcome back, $greetingName ($handlePart)" else "Welcome back, $greetingName",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

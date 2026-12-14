@@ -2,6 +2,7 @@ package com.solvelt.app.ui
 
 import android.content.ClipData
 import android.content.res.Configuration
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -75,6 +76,14 @@ import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.account.AccountRole
+import com.solvelt.app.feature.account.AccountUiState
+import com.solvelt.app.feature.account.AuthEntryMode
+import com.solvelt.app.feature.account.AuthOnboardingScreen
+import com.solvelt.app.feature.account.AuthSessionState
+import com.solvelt.app.feature.account.MerchantDraft
+import com.solvelt.app.feature.account.SettingsScreen
+import com.solvelt.app.feature.account.UserDraft
 import com.solvelt.app.feature.lensrug.LensRugScreen
 import com.solvelt.app.feature.lensrug.LensRugUiState
 import com.solvelt.app.feature.pulse.PulseScreen
@@ -86,6 +95,7 @@ import com.solvelt.app.feature.tapsettle.TapSettleUiState
 import com.solvelt.app.ui.components.ClusterMenuPill
 import com.solvelt.app.ui.components.LensRugIcon
 import com.solvelt.app.ui.components.PulseIcon
+import com.solvelt.app.ui.components.SettingsIcon
 import com.solvelt.app.ui.components.TapSettleIcon
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.SolVeltTheme
@@ -121,6 +131,7 @@ data class TapSettleCallbacks(
     val onSelectTipPercent: (Int) -> Unit = {},
     val onSelectSplitCount: (Int) -> Unit = {},
     val onClearReceiptHistory: () -> Unit = {},
+    val onOpenMerchantSettings: () -> Unit = {},
 )
 
 data class LensRugCallbacks(
@@ -142,6 +153,40 @@ data class PulseCallbacks(
     val onDismissError: () -> Unit = {},
 )
 
+data class AccountCallbacks(
+    val onSelectAuthMode: (AuthEntryMode) -> Unit = {},
+    val onEmailChange: (String) -> Unit = {},
+    val onPasswordChange: (String) -> Unit = {},
+    val onConfirmPasswordChange: (String) -> Unit = {},
+    val onSignUpFullNameChange: (String) -> Unit = {},
+    val onSignInEmail: () -> Unit = {},
+    val onSignUpEmail: () -> Unit = {},
+    val onSignInWallet: () -> Unit = {},
+    val onLinkWallet: () -> Unit = {},
+    val onContinueAsGuest: () -> Unit = {},
+    val onOpenAuthFromSettings: (AuthEntryMode) -> Unit = {},
+    val onDismissAuthOverlay: () -> Unit = {},
+    val onSelectOnboardingRole: (AccountRole) -> Unit = {},
+    val onProceedFromRoleSelection: () -> Unit = {},
+    val onGoBackOnboardingStep: () -> Unit = {},
+    val onRestartOnboarding: () -> Unit = {},
+    val onCancelOnboardingOverride: () -> Unit = {},
+    val onUserDraftChange: ((UserDraft) -> UserDraft) -> Unit = {},
+    val onSaveUserOnboarding: () -> Unit = {},
+    val onMerchantDraftChange: ((MerchantDraft) -> MerchantDraft) -> Unit = {},
+    val onPickLogoUri: (Uri) -> Unit = {},
+    val onRemoveLogo: () -> Unit = {},
+    val onUseConnectedWallet: () -> Unit = {},
+    val onSaveMerchantOnboarding: () -> Unit = {},
+    val onSkipMerchantOnboarding: () -> Unit = {},
+    val onSaveUserProfile: () -> Unit = {},
+    val onSaveMerchantProfile: () -> Unit = {},
+    val onChangePassword: (currentPassword: String?, newPassword: String, email: String?, onDone: () -> Unit) -> Unit = { _, _, _, _ -> },
+    val onRefreshProfile: () -> Unit = {},
+    val onSignOut: () -> Unit = {},
+    val onClearMessages: () -> Unit = {},
+)
+
 @Composable
 fun SolVeltApp(
     wallet: WalletUiState,
@@ -155,6 +200,8 @@ fun SolVeltApp(
     lensRugCallbacks: LensRugCallbacks = LensRugCallbacks(),
     pulse: PulseUiState = PulseUiState(),
     pulseCallbacks: PulseCallbacks = PulseCallbacks(),
+    account: AccountUiState = AccountUiState(session = AuthSessionState.Guest()),
+    accountCallbacks: AccountCallbacks = AccountCallbacks(),
     onSelectCluster: (ClusterConfig) -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
@@ -164,6 +211,44 @@ fun SolVeltApp(
 ) {
     val tabs = SolVeltTab.entries
     val motion = MaterialTheme.motionScheme
+    val connectedWalletPubkey = when (wallet) {
+        is WalletUiState.Connected -> wallet.pubkey
+        is WalletUiState.Signing -> wallet.pubkey
+        is WalletUiState.Error -> wallet.pubkey
+        WalletUiState.Disconnected, WalletUiState.Connecting -> null
+    }
+
+    if (account.showAuthGate || account.needsOnboarding) {
+        AuthOnboardingScreen(
+            uiState = account,
+            connectedWalletPubkey = connectedWalletPubkey,
+            onSelectAuthMode = accountCallbacks.onSelectAuthMode,
+            onEmailChange = accountCallbacks.onEmailChange,
+            onPasswordChange = accountCallbacks.onPasswordChange,
+            onConfirmPasswordChange = accountCallbacks.onConfirmPasswordChange,
+            onSignUpFullNameChange = accountCallbacks.onSignUpFullNameChange,
+            onSignInEmail = accountCallbacks.onSignInEmail,
+            onSignUpEmail = accountCallbacks.onSignUpEmail,
+            onSignInWallet = accountCallbacks.onSignInWallet,
+            onContinueAsGuest = accountCallbacks.onContinueAsGuest,
+            onDismissAuthOverlay = accountCallbacks.onDismissAuthOverlay,
+            onSelectOnboardingRole = accountCallbacks.onSelectOnboardingRole,
+            onProceedFromRoleSelection = accountCallbacks.onProceedFromRoleSelection,
+            onGoBackOnboardingStep = accountCallbacks.onGoBackOnboardingStep,
+            onCancelOnboardingOverride = accountCallbacks.onCancelOnboardingOverride,
+            onUserDraftChange = accountCallbacks.onUserDraftChange,
+            onSaveUserOnboarding = accountCallbacks.onSaveUserOnboarding,
+            onMerchantDraftChange = accountCallbacks.onMerchantDraftChange,
+            onPickLogoUri = accountCallbacks.onPickLogoUri,
+            onRemoveLogo = accountCallbacks.onRemoveLogo,
+            onUseConnectedWallet = accountCallbacks.onUseConnectedWallet,
+            onSaveMerchantOnboarding = accountCallbacks.onSaveMerchantOnboarding,
+            onSkipMerchantOnboarding = accountCallbacks.onSkipMerchantOnboarding,
+            onClearMessages = accountCallbacks.onClearMessages,
+            modifier = modifier,
+        )
+        return
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -175,6 +260,7 @@ fun SolVeltApp(
                 onSelectCluster = onSelectCluster,
                 onConnect = onConnect,
                 onDisconnect = onDisconnect,
+                onOpenSettings = { onSelectTab(SolVeltTab.Settings) },
             )
         },
         bottomBar = {
@@ -193,6 +279,7 @@ fun SolVeltApp(
                                     SolVeltTab.TapSettle -> TapSettleIcon()
                                     SolVeltTab.LensRug -> LensRugIcon()
                                     SolVeltTab.Pulse -> PulseIcon()
+                                    SolVeltTab.Settings -> SettingsIcon()
                                 }
                             },
                             label = {
@@ -275,6 +362,7 @@ fun SolVeltApp(
                                 onSelectTipPercent = tapSettleCallbacks.onSelectTipPercent,
                                 onSelectSplitCount = tapSettleCallbacks.onSelectSplitCount,
                                 onClearReceiptHistory = tapSettleCallbacks.onClearReceiptHistory,
+                                onOpenMerchantSettings = tapSettleCallbacks.onOpenMerchantSettings,
                             )
                             CollapsibleDevnetTestCard(cluster, wallet, testTx, onTestSignAndBroadcast)
                         }
@@ -299,11 +387,35 @@ fun SolVeltApp(
                                 uiState = pulse,
                                 wallet = wallet,
                                 cluster = cluster,
+                                userProfile = account.activeUser,
                                 onConnect = onConnect,
                                 onRefresh = pulseCallbacks.onRefresh,
                                 onOpenTokenInLensRug = pulseCallbacks.onOpenTokenInLensRug,
                                 onSyncWidget = pulseCallbacks.onSyncWidget,
                                 onDismissError = pulseCallbacks.onDismissError,
+                            )
+                        }
+                        SolVeltTab.Settings -> {
+                            SettingsScreen(
+                                uiState = account,
+                                cluster = cluster,
+                                connectedWalletPubkey = connectedWalletPubkey,
+                                onSelectCluster = onSelectCluster,
+                                onOpenAuth = accountCallbacks.onOpenAuthFromSettings,
+                                onSignInWallet = accountCallbacks.onSignInWallet,
+                                onLinkWallet = accountCallbacks.onLinkWallet,
+                                onRefreshProfile = accountCallbacks.onRefreshProfile,
+                                onSignOut = accountCallbacks.onSignOut,
+                                onRestartOnboarding = accountCallbacks.onRestartOnboarding,
+                                onUserDraftChange = accountCallbacks.onUserDraftChange,
+                                onSaveUserProfile = accountCallbacks.onSaveUserProfile,
+                                onMerchantDraftChange = accountCallbacks.onMerchantDraftChange,
+                                onPickLogoUri = accountCallbacks.onPickLogoUri,
+                                onRemoveLogo = accountCallbacks.onRemoveLogo,
+                                onUseConnectedWallet = accountCallbacks.onUseConnectedWallet,
+                                onSaveMerchantProfile = accountCallbacks.onSaveMerchantProfile,
+                                onChangePassword = accountCallbacks.onChangePassword,
+                                onClearMessages = accountCallbacks.onClearMessages,
                             )
                         }
                     }
@@ -320,6 +432,7 @@ private fun SolVeltTopBar(
     onSelectCluster: (ClusterConfig) -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -361,6 +474,7 @@ private fun SolVeltTopBar(
                         wallet = wallet,
                         onConnect = onConnect,
                         onDisconnect = onDisconnect,
+                        onOpenSettings = onOpenSettings,
                     )
                 }
             }
@@ -407,6 +521,7 @@ private fun WalletTopPill(
     wallet: WalletUiState,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -521,6 +636,13 @@ private fun WalletTopPill(
                             }
                             copied = true
                             menuExpanded = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Account & Settings") },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenSettings()
                         },
                     )
                     DropdownMenuItem(

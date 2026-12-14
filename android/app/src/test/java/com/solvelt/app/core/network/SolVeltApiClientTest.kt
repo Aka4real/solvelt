@@ -7,6 +7,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -566,6 +567,173 @@ class SolVeltApiClientTest {
             assertEquals("xStocks", rwas.items.first().issuerName)
             assertEquals(128.25, rwas.items.first().priceUsd ?: 0.0, 1e-6)
             assertEquals(2.15, rwas.items.first().priceChange24hPct ?: 0.0, 1e-6)
+        } finally {
+            api.close()
+        }
+    }
+
+    @Test
+    fun `auth signup signin wallet siws and merchant profile update send expected payloads and bearer token`() = runBlocking {
+        val sampleUserJson = """
+            {
+              "id": "usr-42",
+              "email": "ada@kopako.ng",
+              "walletAddress": "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+              "authProvider": "both",
+              "hasPassword": true,
+              "accountRole": "both",
+              "fullName": "Ada Okafor",
+              "displayHandle": "@ada",
+              "phone": "+2348011122233",
+              "country": "Nigeria",
+              "preferredCurrency": "ngn",
+              "onboardingCompleted": true,
+              "createdAt": "2026-12-14T00:00:00Z",
+              "updatedAt": "2026-12-14T00:00:00Z"
+            }
+        """.trimIndent()
+        val sampleMerchantJson = """
+            {
+              "userId": "usr-42",
+              "businessName": "Kopa Roasters",
+              "businessCategory": "Cafe & Restaurant",
+              "businessAddress": "14 Admiralty Way",
+              "businessEmail": "pay@kopako.ng",
+              "businessPhone": "+2348099988877",
+              "taxId": "RC-994411",
+              "taxRateBps": 750,
+              "taxLabel": "VAT",
+              "invoicePrefix": "KOPA",
+              "defaultCurrency": "ngn",
+              "receivingWallet": "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+              "receiptFooter": "Roasted fresh daily!",
+              "logoBase64": "",
+              "isRegistered": true,
+              "createdAt": "2026-12-14T00:00:00Z",
+              "updatedAt": "2026-12-14T00:00:00Z"
+            }
+        """.trimIndent()
+
+        var seenMerchantPutAuth: String? = null
+        var seenWalletVerifyBody = ""
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            val bodyText = (request.body as? OutgoingContent.ByteArrayContent)
+                ?.bytes()
+                ?.decodeToString()
+                .orEmpty()
+            when {
+                path == "/v1/auth/signup" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    assertTrue(bodyText.contains("\"email\":\"ada@kopako.ng\""))
+                    assertTrue(bodyText.contains("\"password\":\"supersecret1\""))
+                    respond(
+                        content = """{"token":"tok_signup","expiresAt":"2027-01-01T00:00:00Z","isNewUser":true,"user":$sampleUserJson,"merchant":$sampleMerchantJson}""",
+                        status = HttpStatusCode.Created,
+                        headers = jsonHeaders,
+                    )
+                }
+                path == "/v1/auth/signin" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    assertTrue(bodyText.contains("\"email\":\"ada@kopako.ng\""))
+                    respond(
+                        content = """{"token":"tok_signin","expiresAt":"2027-01-01T00:00:00Z","isNewUser":false,"user":$sampleUserJson,"merchant":$sampleMerchantJson}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                path == "/v1/auth/wallet/nonce" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    assertTrue(bodyText.contains("\"walletAddress\":\"Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU\""))
+                    respond(
+                        content = """{"nonce":"nonce-abc-123","domain":"solvelt.app","uri":"https://solvelt.app","statement":"Sign in to SolVelt","issuedAt":"2026-12-14T00:00:00Z","expirationTime":"2026-12-14T00:10:00Z","message":"Sign in to SolVelt\nNonce: nonce-abc-123"}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                path == "/v1/auth/wallet/verify" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    seenWalletVerifyBody = bodyText
+                    respond(
+                        content = """{"token":"tok_siws","expiresAt":"2027-01-01T00:00:00Z","isNewUser":false,"user":$sampleUserJson,"merchant":$sampleMerchantJson}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                path == "/v1/profile/merchant" -> {
+                    assertEquals(HttpMethod.Put, request.method)
+                    seenMerchantPutAuth = request.headers[HttpHeaders.Authorization]
+                    assertTrue(bodyText.contains("\"taxRateBps\":750"))
+                    assertTrue(bodyText.contains("\"invoicePrefix\":\"KOPA\""))
+                    respond(
+                        content = """{"user":$sampleUserJson,"merchant":$sampleMerchantJson}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                else -> error("Unexpected request: ${request.method} $path")
+            }
+        }
+
+        val api = SolVeltApiClient(baseUrl = "https://solvelt.test", engine = engine)
+        try {
+            val signedUp = api.signUpWithEmail(
+                EmailSignUpRequestDto(
+                    email = "ada@kopako.ng",
+                    password = "supersecret1",
+                    fullName = "Ada Okafor",
+                ),
+            )
+            assertEquals("tok_signup", signedUp.token)
+            assertTrue(signedUp.isNewUser)
+            assertEquals("Ada Okafor", signedUp.user.fullName)
+
+            val signedIn = api.signInWithEmail(
+                EmailSignInRequestDto(
+                    email = "ada@kopako.ng",
+                    password = "supersecret1",
+                ),
+            )
+            assertEquals("tok_signin", signedIn.token)
+            assertFalse(signedIn.isNewUser)
+
+            val nonce = api.requestWalletNonce("Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU")
+            assertEquals("nonce-abc-123", nonce.nonce)
+
+            val walletSession = api.verifyWalletSignIn(
+                request = WalletVerifyRequestDto(
+                    walletAddress = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+                    nonce = nonce.nonce,
+                    signedMessageBase64 = "c2lnbmVk",
+                    signatureBase64 = "c2ln",
+                ),
+            )
+            assertEquals("tok_siws", walletSession.token)
+            assertTrue(seenWalletVerifyBody.contains("\"nonce\":\"nonce-abc-123\""))
+
+            val updated = api.updateMerchantProfile(
+                bearerToken = walletSession.token,
+                request = UpdateMerchantProfileRequestDto(
+                    businessName = "Kopa Roasters",
+                    businessCategory = "Cafe & Restaurant",
+                    businessAddress = "14 Admiralty Way",
+                    businessEmail = "pay@kopako.ng",
+                    businessPhone = "+2348099988877",
+                    taxId = "RC-994411",
+                    taxRateBps = 750,
+                    taxLabel = "VAT",
+                    invoicePrefix = "KOPA",
+                    defaultCurrency = "ngn",
+                    receivingWallet = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+                    receiptFooter = "Roasted fresh daily!",
+                    logoBase64 = "",
+                    isRegistered = true,
+                    completeOnboarding = true,
+                ),
+            )
+            assertEquals("Bearer tok_siws", seenMerchantPutAuth)
+            assertEquals(750, updated.merchant.taxRateBps)
+            assertEquals("KOPA", updated.merchant.invoicePrefix)
         } finally {
             api.close()
         }

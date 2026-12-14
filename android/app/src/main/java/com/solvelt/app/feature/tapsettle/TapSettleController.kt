@@ -22,6 +22,7 @@ import com.solvelt.app.core.solana.SplTokenTransferTx
 import com.solvelt.app.core.solana.TransferTx
 import com.solvelt.app.core.wallet.SolVeltWalletManager
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.account.AccountUiState
 import com.solvelt.app.feature.tapsettle.nfc.NdefInvoiceStore
 import java.math.BigDecimal
 import java.math.BigInteger
@@ -52,11 +53,14 @@ class TapSettleController(
     nfcAvailable: Boolean = false,
     appContext: android.content.Context? = null,
     private val receiptStore: TapSettleReceiptStore? = appContext?.let(::TapSettleReceiptStore),
+    accountState: StateFlow<AccountUiState>? = null,
 ) {
     private val initialReceiptSummary = receiptStore?.todayVerifiedSummary()
     private val _state = MutableStateFlow(
         TapSettleUiState(
             nfcAvailable = nfcAvailable,
+            merchantProfile = accountState?.value?.activeMerchant
+                ?: com.solvelt.app.feature.account.MerchantProfile(),
             receiptHistory = receiptStore?.records?.value.orEmpty(),
             todayVerifiedCount = initialReceiptSummary?.count ?: 0,
             todayVerifiedUsdcTotal = initialReceiptSummary?.totalUsdcEquivalent ?: 0.0,
@@ -69,6 +73,42 @@ class TapSettleController(
 
     init {
         scope.launch { refreshRatesInternal() }
+
+        // Keep registered merchant profile, default currency, and receiving wallet synced.
+        accountState?.onEach { acct ->
+            val merchant = acct.activeMerchant
+            val prevMerchant = _state.value.merchantProfile
+            _state.update { cur ->
+                val shouldSyncCurrency = cur.invoice == null &&
+                    merchant.hasBusinessDetails &&
+                    (!prevMerchant.hasBusinessDetails || merchant.defaultCurrency != prevMerchant.defaultCurrency)
+                val nextCurrency = if (shouldSyncCurrency) merchant.defaultCurrency else cur.currency
+                val nextAmount = if (shouldSyncCurrency) {
+                    val currentVal = cur.amountInput.toDoubleOrNull()
+                    val isAnyPreset = currentVal != null &&
+                        FiatCurrency.entries.any { c -> c.presets.any { it.toDouble() == currentVal } }
+                    if (isAnyPreset || cur.amountInput.isBlank()) nextCurrency.presets[2].toString() else cur.amountInput
+                } else {
+                    cur.amountInput
+                }
+
+                val validBusinessWallet = merchant.receivingWallet.isNotBlank() &&
+                    TapSettleUri.isValidMerchantInput(merchant.receivingWallet)
+                val nextMerchantMode = when {
+                    cur.merchantModeUserSelected -> cur.merchantMode
+                    validBusinessWallet && merchant.hasBusinessDetails -> MerchantTargetMode.BUSINESS_WALLET
+                    cur.merchantMode == MerchantTargetMode.BUSINESS_WALLET && !validBusinessWallet ->
+                        if (connectedPubkeyFromWallet() != null) MerchantTargetMode.CONNECTED_WALLET else MerchantTargetMode.DEMO_MERCHANT
+                    else -> cur.merchantMode
+                }
+                cur.copy(
+                    merchantProfile = merchant,
+                    currency = nextCurrency,
+                    amountInput = nextAmount,
+                    merchantMode = nextMerchantMode,
+                )
+            }
+        }?.launchIn(scope)
 
         // Switching clusters invalidates any open invoice and reloads liquid tokens on the new cluster.
         wallet.cluster
@@ -94,14 +134,21 @@ class TapSettleController(
             }
             .launchIn(scope)
 
-        // Auto-fill Merchant receiving address when wallet connects (unless user explicitly chose another mode)
-        // and prefetch buyer liquid tokens.
+        // Auto-fill Merchant receiving address when wallet connects (unless user explicitly chose another mode
+        // or already has a registered business wallet) and prefetch buyer liquid tokens.
         wallet.state
             .onEach { walletState ->
                 when (walletState) {
                     is WalletUiState.Connected -> {
                         if (!_state.value.merchantModeUserSelected) {
-                            _state.update { it.copy(merchantMode = MerchantTargetMode.CONNECTED_WALLET) }
+                            val hasBizWallet = _state.value.merchantProfile.let {
+                                it.hasBusinessDetails &&
+                                    it.receivingWallet.isNotBlank() &&
+                                    TapSettleUri.isValidMerchantInput(it.receivingWallet)
+                            }
+                            if (!hasBizWallet) {
+                                _state.update { it.copy(merchantMode = MerchantTargetMode.CONNECTED_WALLET) }
+                            }
                         }
                         if (_state.value.buyerTokens.isEmpty() && !_state.value.buyerTokensLoading) {
                             loadBuyerLiquidTokens(wallet.cluster.value, walletState.pubkey)
@@ -515,6 +562,16 @@ class TapSettleController(
                 }
                 connectedPubkey
             }
+            MerchantTargetMode.BUSINESS_WALLET -> {
+                val configured = snap.merchantProfile.receivingWallet.trim()
+                if (configured.isBlank()) {
+                    _state.update {
+                        it.copy(errorMessage = "Set a Business Receiving Wallet in Settings first.")
+                    }
+                    return null
+                }
+                configured
+            }
             MerchantTargetMode.DEMO_MERCHANT -> DEMO_MERCHANT_ADDRESS
             MerchantTargetMode.CUSTOM -> snap.customMerchantInput.trim()
         }
@@ -549,17 +606,28 @@ class TapSettleController(
             return null
         }
 
-        val effectiveFiatAmount = TapSettleStateMachine.computeTippedSplitFiatAmount(
+        val registeredProfile = snap.merchantProfile.takeIf { it.hasBusinessDetails }
+        val activeTaxBps = registeredProfile?.taxRateBps ?: 0
+        val taxLabel = registeredProfile?.taxLabel?.trim()?.ifBlank { "VAT" } ?: "VAT"
+        val breakdown = TapSettleStateMachine.computeInvoiceBreakdown(
             baseFiatAmount = fiatAmount,
+            taxRateBps = activeTaxBps,
             tipPercent = snap.tipPercent,
             splitCount = snap.splitCount,
         )
+        val effectiveFiatAmount = breakdown.perSplitFiat
         val targetAtomic = TapSettleStateMachine.computeIndicativeUsdcRaw(effectiveFiatAmount, usdcRate)
         val displayUsdc = TapSettleStateMachine.formatRawTokenAmount(targetAtomic.toString())
-        val invoiceId = "SV-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
+        val prefix = registeredProfile?.effectiveInvoicePrefix ?: "SV"
+        val invoiceId = "$prefix-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
         val isSkr = TapSettleUri.isValidSkrDomain(merchantInput)
         val normalizedInput = if (isSkr) merchantInput.lowercase() else merchantInput
-        val merchantLabel = if (isSkr) normalizedInput else "SolVelt Merchant"
+        val merchantLabel = when {
+            registeredProfile != null -> registeredProfile.businessName.trim()
+            isSkr -> normalizedInput
+            else -> "SolVelt Merchant"
+        }
+        val merchantSnapshot = registeredProfile?.toInvoiceSnapshot()
 
         val uri = TapSettleUri.buildSolanaPayUri(
             merchant = normalizedInput,
@@ -579,6 +647,14 @@ class TapSettleController(
             fiatCurrency = snap.currency,
             fiatAmount = effectiveFiatAmount,
             fiatDisplay = TapSettleStateMachine.formatFiatAmount(snap.currency, effectiveFiatAmount),
+            subtotalFiatDisplay = TapSettleStateMachine.formatFiatAmount(snap.currency, breakdown.subtotalFiat),
+            taxLabel = taxLabel,
+            taxRateBps = activeTaxBps,
+            taxFiatDisplay = if (activeTaxBps > 0) {
+                TapSettleStateMachine.formatFiatAmount(snap.currency, breakdown.taxFiat)
+            } else {
+                null
+            },
             tipPercent = snap.tipPercent,
             splitCount = snap.splitCount,
             targetUsdcDisplay = displayUsdc,
@@ -589,6 +665,7 @@ class TapSettleController(
             selectedInputMint = cluster.usdcMint,
             selectedTokenSymbol = "USDC",
             selectedTokenDecimals = TapSettleStateMachine.USDC_DECIMALS,
+            merchantProfile = merchantSnapshot,
         )
 
         val nfcActive = if (snap.nfcAvailable) {
@@ -1207,6 +1284,10 @@ class TapSettleController(
                 invoiceId = paid.invoiceId,
                 cluster = cluster.proxyCluster,
                 fiatDisplay = paid.fiatDisplay.orEmpty(),
+                subtotalFiatDisplay = paid.subtotalFiatDisplay.orEmpty(),
+                taxLabel = paid.taxLabel,
+                taxRateBps = paid.taxRateBps,
+                taxFiatDisplay = paid.taxFiatDisplay.orEmpty(),
                 receivedDisplay = formattedReceived,
                 receivedUsdcEquivalent = usdcEquiv,
                 settlementSymbol = if (isSol) "SOL" else "USDC",
@@ -1219,6 +1300,7 @@ class TapSettleController(
                 tipPercent = paid.tipPercent,
                 splitCount = paid.splitCount,
                 verifiedAtEpochMs = System.currentTimeMillis(),
+                merchantProfile = paid.merchantProfile,
             ),
         )
         val summary = store.todayVerifiedSummary()

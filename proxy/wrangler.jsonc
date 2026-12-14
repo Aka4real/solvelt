@@ -20,6 +20,15 @@
     }
   ],
 
+  "d1_databases": [
+    {
+      "binding": "SOLVELT_DB",
+      "database_name": "solvelt-db",
+      "database_id": "50fa83d4-f5af-45ed-b569-3617bd1f6ef2",
+      "migrations_dir": "migrations"
+    }
+  ],
+
   "vars": {
     "ANDROID_PACKAGE_NAME": "com.solvelt.app",
     "DEFAULT_CLUSTER": "devnet"

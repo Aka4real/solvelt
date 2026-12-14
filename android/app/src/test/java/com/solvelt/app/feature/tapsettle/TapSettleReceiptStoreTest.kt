@@ -1,6 +1,7 @@
 package com.solvelt.app.feature.tapsettle
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.TimeZone
@@ -70,5 +71,67 @@ class TapSettleReceiptStoreTest {
         )
         assertEquals(2, summary.count)
         assertEquals(40.0, summary.totalUsdcEquivalent, 1e-6)
+    }
+
+    @Test
+    fun `persists merchant branding and tax fields and remains backwards compatible with legacy json`() {
+        val backend = InMemoryReceiptPersistence()
+        val store = TapSettleReceiptStore(persistence = backend, maxEntries = 5)
+        val branded = sampleRecord("KOPA-101", "sig-branded", usdc = 18.5).copy(
+            fiatDisplay = "₦10,750",
+            subtotalFiatDisplay = "₦10,000",
+            taxLabel = "VAT",
+            taxRateBps = 750,
+            taxFiatDisplay = "₦750",
+            merchantLabel = "Kopa Cafe",
+            merchantProfile = MerchantInvoiceSnapshot(
+                businessName = "Kopa Cafe",
+                businessCategory = "Cafe & Restaurant",
+                businessAddress = "14 Admiralty Way, Lekki",
+                businessEmail = "billing@kopako.ng",
+                businessPhone = "+2348099988877",
+                taxId = "RC-994411",
+                taxRateBps = 750,
+                taxLabel = "VAT",
+                receiptFooter = "See you soon!",
+                logoBase64 = "data:image/jpeg;base64,QUJD",
+            ),
+        )
+        store.recordVerifiedPayment(branded)
+
+        val restored = TapSettleReceiptStore(persistence = backend, maxEntries = 5)
+        assertEquals(1, restored.records.value.size)
+        assertEquals(branded, restored.records.value.first())
+
+        // Legacy v1 receipt JSON without subtotal/tax/merchantProfile fields deserializes cleanly.
+        val legacyJson = """
+            [
+              {
+                "invoiceId": "SV-LEGACY",
+                "cluster": "devnet",
+                "fiatDisplay": "₦5,000",
+                "receivedDisplay": "+3.63 USDC",
+                "receivedUsdcEquivalent": 3.63,
+                "settlementSymbol": "USDC",
+                "receivedAtomic": "3630000",
+                "merchantLabel": "Legacy Merchant",
+                "merchantPubkey": "$DEMO_MERCHANT_ADDRESS",
+                "signature": "sig-legacy",
+                "explorerUrl": "https://explorer.solana.com/tx/sig-legacy?cluster=devnet",
+                "verifiedAtEpochMs": 1797120000000
+              }
+            ]
+        """.trimIndent()
+        val legacyStore = TapSettleReceiptStore(
+            persistence = InMemoryReceiptPersistence(legacyJson),
+            maxEntries = 5,
+        )
+        assertEquals(1, legacyStore.records.value.size)
+        val rec = legacyStore.records.value.first()
+        assertEquals("SV-LEGACY", rec.invoiceId)
+        assertEquals(0, rec.taxRateBps)
+        assertEquals("VAT", rec.taxLabel)
+        assertEquals("", rec.subtotalFiatDisplay)
+        assertNull(rec.merchantProfile)
     }
 }

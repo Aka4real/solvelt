@@ -9,6 +9,8 @@ import com.solanamobile.seekerconnect.DappIdentity
 import com.solanamobile.seekerconnect.SeekerConnect
 import com.solanamobile.seekerconnect.SeekerConnectConfig
 import com.solanamobile.seekerconnect.SeekerConnectException
+import com.solanamobile.seekerconnect.SeekerSignInPayload
+import com.solanamobile.seekerconnect.SeekerSignInResult
 import com.solanamobile.seekerconnect.android.MwaSeekerLink
 import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
@@ -96,6 +98,32 @@ class SolVeltWalletManager(
         } catch (e: Exception) {
             Log.w(TAG, "connect failed", e)
             _state.value = WalletUiState.Error(e.message ?: "Wallet connection failed", currentPubkey())
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Authorizes and executes Sign-In-With-Solana (SIWS) in a single wallet session.
+     * Falls back automatically inside SeekerConnect to `signMessagesDetached` if wallet lacks native SIWS.
+     */
+    suspend fun signIn(
+        activity: ComponentActivity,
+        payload: SeekerSignInPayload,
+    ): Result<SeekerSignInResult> = gate.withLock {
+        _state.value = WalletUiState.Connecting
+        try {
+            val result = client.signIn(activity, payload)
+            restoreConnected()
+            Result.success(result)
+        } catch (e: CancellationException) {
+            restoreConnected()
+            throw e
+        } catch (e: SeekerConnectException) {
+            handleFailure(e, "signIn")
+            Result.failure(e)
+        } catch (e: Exception) {
+            Log.w(TAG, "signIn failed", e)
+            _state.value = WalletUiState.Error(e.message ?: "Wallet sign-in failed", currentPubkey())
             Result.failure(e)
         }
     }

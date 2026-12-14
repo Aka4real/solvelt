@@ -15,6 +15,7 @@ import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solanamobile.seekerconnect.compose.SeekerConnectDialogs
+import com.solvelt.app.ui.AccountCallbacks
 import com.solvelt.app.ui.LensRugCallbacks
 import com.solvelt.app.ui.PulseCallbacks
 import com.solvelt.app.ui.SolVeltApp
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
                 val tapSettle by viewModel.tapSettleState.collectAsStateWithLifecycle()
                 val lensRug by viewModel.lensRugState.collectAsStateWithLifecycle()
                 val pulse by viewModel.pulseState.collectAsStateWithLifecycle()
+                val account by viewModel.accountState.collectAsStateWithLifecycle()
                 val showLaunchOverlay by viewModel.shouldShowLaunchOverlay.collectAsStateWithLifecycle()
 
                 SolVeltLaunchContainer(
@@ -121,6 +123,7 @@ class MainActivity : ComponentActivity() {
                             onSelectTipPercent = viewModel::selectTapSettleTipPercent,
                             onSelectSplitCount = viewModel::selectTapSettleSplitCount,
                             onClearReceiptHistory = viewModel::clearTapSettleReceipts,
+                            onOpenMerchantSettings = { viewModel.selectTab(SolVeltTab.Settings) },
                         ),
                         lensRug = lensRug,
                         lensRugCallbacks = LensRugCallbacks(
@@ -140,6 +143,40 @@ class MainActivity : ComponentActivity() {
                             onOpenTokenInLensRug = viewModel::openPulseTokenInLensRug,
                             onSyncWidget = viewModel::syncPulseWidget,
                             onDismissError = viewModel::dismissPulseError,
+                        ),
+                        account = account,
+                        accountCallbacks = AccountCallbacks(
+                            onSelectAuthMode = viewModel::selectAuthMode,
+                            onEmailChange = viewModel::updateAuthEmail,
+                            onPasswordChange = viewModel::updateAuthPassword,
+                            onConfirmPasswordChange = viewModel::updateAuthConfirmPassword,
+                            onSignUpFullNameChange = viewModel::updateAuthSignUpFullName,
+                            onSignInEmail = viewModel::signInWithEmail,
+                            onSignUpEmail = viewModel::signUpWithEmail,
+                            onSignInWallet = { viewModel.signInWithSolanaWallet(this) },
+                            onLinkWallet = { viewModel.linkSolanaWallet(this) },
+                            onContinueAsGuest = viewModel::continueAsGuest,
+                            onOpenAuthFromSettings = viewModel::openAuthFromSettings,
+                            onDismissAuthOverlay = viewModel::closeAuthOverlay,
+                            onSelectOnboardingRole = viewModel::selectOnboardingRole,
+                            onProceedFromRoleSelection = viewModel::proceedFromRoleSelection,
+                            onGoBackOnboardingStep = viewModel::goBackOnboardingStep,
+                            onRestartOnboarding = viewModel::restartOnboarding,
+                            onCancelOnboardingOverride = viewModel::cancelOnboardingOverride,
+                            onUserDraftChange = viewModel::updateUserDraft,
+                            onSaveUserOnboarding = viewModel::saveUserOnboarding,
+                            onMerchantDraftChange = viewModel::updateMerchantDraft,
+                            onPickLogoUri = viewModel::pickMerchantLogoUri,
+                            onRemoveLogo = viewModel::removeMerchantLogo,
+                            onUseConnectedWallet = viewModel::useConnectedWalletForMerchant,
+                            onSaveMerchantOnboarding = viewModel::saveMerchantOnboarding,
+                            onSkipMerchantOnboarding = viewModel::skipMerchantOnboarding,
+                            onSaveUserProfile = viewModel::saveUserProfileFromSettings,
+                            onSaveMerchantProfile = viewModel::saveMerchantProfileFromSettings,
+                            onChangePassword = viewModel::changePassword,
+                            onRefreshProfile = viewModel::refreshAccountProfile,
+                            onSignOut = viewModel::signOutAccount,
+                            onClearMessages = viewModel::clearAccountMessages,
                         ),
                         onSelectCluster = viewModel::selectCluster,
                         onConnect = { viewModel.connect(this) },

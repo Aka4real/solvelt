@@ -15,6 +15,10 @@ data class VerifiedReceiptRecord(
     val invoiceId: String,
     val cluster: String,
     val fiatDisplay: String = "",
+    val subtotalFiatDisplay: String = "",
+    val taxLabel: String = "VAT",
+    val taxRateBps: Int = 0,
+    val taxFiatDisplay: String = "",
     val receivedDisplay: String,
     val receivedUsdcEquivalent: Double = 0.0,
     val settlementSymbol: String = "USDC",
@@ -27,6 +31,7 @@ data class VerifiedReceiptRecord(
     val tipPercent: Int = 0,
     val splitCount: Int = 1,
     val verifiedAtEpochMs: Long,
+    val merchantProfile: MerchantInvoiceSnapshot? = null,
 )
 
 data class TodayVerifiedSummary(

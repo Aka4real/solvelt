@@ -1,0 +1,548 @@
+package com.solvelt.app.feature.account
+
+import android.net.Uri
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.solanamobile.seekerconnect.compose.SeekerConnectButton
+import com.solanamobile.seekerconnect.compose.SeekerConnectButtonVariant
+import com.solvelt.app.BuildConfig
+import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.ui.components.ClusterMenuPill
+import com.solvelt.app.ui.theme.SolVeltTextStyles
+import com.solvelt.app.ui.theme.semantic
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun SettingsScreen(
+    uiState: AccountUiState,
+    cluster: ClusterConfig,
+    connectedWalletPubkey: String?,
+    onSelectCluster: (ClusterConfig) -> Unit,
+    onOpenAuth: (AuthEntryMode) -> Unit,
+    onSignInWallet: () -> Unit,
+    onLinkWallet: () -> Unit,
+    onRefreshProfile: () -> Unit,
+    onSignOut: () -> Unit,
+    onRestartOnboarding: () -> Unit,
+    onUserDraftChange: ((UserDraft) -> UserDraft) -> Unit,
+    onSaveUserProfile: () -> Unit,
+    onMerchantDraftChange: ((MerchantDraft) -> MerchantDraft) -> Unit,
+    onPickLogoUri: (Uri) -> Unit,
+    onRemoveLogo: () -> Unit,
+    onUseConnectedWallet: () -> Unit,
+    onSaveMerchantProfile: () -> Unit,
+    onChangePassword: (currentPassword: String?, newPassword: String, email: String?, onDone: () -> Unit) -> Unit,
+    onClearMessages: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeUser = uiState.activeUser
+    val activeMerchant = uiState.activeMerchant
+    var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
+    var showPasswordEditor by rememberSaveable { mutableStateOf(false) }
+    var currentPasswordInput by rememberSaveable { mutableStateOf("") }
+    var newPasswordInput by rememberSaveable { mutableStateOf("") }
+    var passwordEmailInput by rememberSaveable { mutableStateOf("") }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            title = { Text("Sign Out of SolVelt?") },
+            text = {
+                Text("Your user and merchant business profiles remain safely stored in SolVelt Cloud for your next sign-in.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutDialog = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (uiState.errorMessage != null) {
+            AccountAlertBanner(
+                message = uiState.errorMessage,
+                isError = true,
+                onDismiss = onClearMessages,
+            )
+        }
+        if (uiState.statusMessage != null) {
+            AccountAlertBanner(
+                message = uiState.statusMessage,
+                isError = false,
+                onDismiss = onClearMessages,
+            )
+        }
+        if (uiState.isBusy && uiState.busyLabel != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LoadingIndicator(modifier = Modifier.size(18.dp))
+                    Text(uiState.busyLabel, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        // 1. Account Identity Header Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MerchantLogoAvatar(
+                        logoBase64 = activeMerchant.logoBase64,
+                        businessName = activeMerchant.businessName.ifBlank { activeUser.effectiveDisplayName },
+                        size = 52.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = activeUser.effectiveDisplayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val identityLine = buildList {
+                            activeUser.email?.let { add(it) }
+                            activeUser.walletAddress?.let { add("${it.take(4)}…${it.takeLast(4)}") }
+                        }.joinToString(" · ").ifBlank { "Local Demo Sandbox" }
+                        Text(
+                            text = identityLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    val badgeLabel = when {
+                        uiState.isGuest -> "Guest"
+                        activeUser.authProvider == "both" -> "Email + Wallet"
+                        activeUser.authProvider == "wallet" -> "Wallet"
+                        else -> "Email"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (uiState.isAuthenticated) {
+                            MaterialTheme.semantic.successContainer
+                        } else {
+                            MaterialTheme.semantic.sandboxContainer
+                        },
+                        contentColor = if (uiState.isAuthenticated) {
+                            MaterialTheme.semantic.onSuccessContainer
+                        } else {
+                            MaterialTheme.semantic.onSandboxContainer
+                        },
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                if (uiState.isGuest) {
+                    Text(
+                        text = "Sign in or create a free SolVelt account to back up your personal & merchant details across sessions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SeekerConnectButton(
+                        onClick = onSignInWallet,
+                        variant = SeekerConnectButtonVariant.SIGN_IN,
+                        enabled = !uiState.isBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { onOpenAuth(AuthEntryMode.SIGN_UP) },
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Create Account")
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenAuth(AuthEntryMode.SIGN_IN) },
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Sign In")
+                        }
+                    }
+                } else {
+                    if (activeUser.walletAddress.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = onLinkWallet,
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Link Solana Wallet (Seeker SIWS)")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onRefreshProfile,
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Sync Profile")
+                        }
+                        OutlinedButton(
+                            onClick = { showSignOutDialog = true },
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = "Sign Out",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Personal User Profile Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Personal User Details",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                UserDetailsFormFields(
+                    draft = uiState.userDraft,
+                    enabled = !uiState.isBusy,
+                    showRoleSelector = true,
+                    onDraftChange = onUserDraftChange,
+                )
+                Button(
+                    onClick = onSaveUserProfile,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                ) {
+                    Text(
+                        text = "Save Personal Details",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        // 3. Merchant Business Profile & Invoice/Receipt Registration Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Merchant Business Profile",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Displayed on invoices, checkout & exported PNG receipts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (activeMerchant.hasBusinessDetails) {
+                            MaterialTheme.semantic.successContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        },
+                        contentColor = if (activeMerchant.hasBusinessDetails) {
+                            MaterialTheme.semantic.onSuccessContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    ) {
+                        Text(
+                            text = if (activeMerchant.hasBusinessDetails) "Registered" else "Not Set",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                MerchantDetailsFormFields(
+                    draft = uiState.merchantDraft,
+                    enabled = !uiState.isBusy,
+                    connectedWalletPubkey = connectedWalletPubkey,
+                    onDraftChange = onMerchantDraftChange,
+                    onPickLogoUri = onPickLogoUri,
+                    onRemoveLogo = onRemoveLogo,
+                    onUseConnectedWallet = onUseConnectedWallet,
+                )
+
+                MerchantLiveReceiptPreview(draft = uiState.merchantDraft)
+
+                Button(
+                    onClick = onSaveMerchantProfile,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                ) {
+                    Text(
+                        text = if (activeMerchant.hasBusinessDetails) {
+                            "Update Business Details"
+                        } else {
+                            "Register Business Profile"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        // 4. Security & App Settings Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Security & App Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Solana Network", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = if (cluster == ClusterConfig.DEVNET) "Devnet Sandbox active" else "Mainnet-Beta live",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    ClusterMenuPill(selected = cluster, onSelect = onSelectCluster)
+                }
+
+                if (uiState.isAuthenticated) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (activeUser.hasPassword) "Password Credentials" else "Add Email & Password Login",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        TextButton(
+                            onClick = { showPasswordEditor = !showPasswordEditor },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(if (showPasswordEditor) "Close" else "Configure")
+                        }
+                    }
+
+                    if (showPasswordEditor) {
+                        if (activeUser.hasPassword) {
+                            OutlinedTextField(
+                                value = currentPasswordInput,
+                                onValueChange = { currentPasswordInput = it },
+                                label = { Text("Current Password") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (activeUser.email.isNullOrBlank()) {
+                            OutlinedTextField(
+                                value = passwordEmailInput,
+                                onValueChange = { passwordEmailInput = it },
+                                label = { Text("Email Address") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = newPasswordInput,
+                            onValueChange = { newPasswordInput = it },
+                            label = { Text("New Password (8+ chars)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                onChangePassword(
+                                    currentPasswordInput.takeIf { activeUser.hasPassword },
+                                    newPasswordInput,
+                                    passwordEmailInput.takeIf { !activeUser.hasPassword && activeUser.email.isNullOrBlank() },
+                                ) {
+                                    currentPasswordInput = ""
+                                    newPasswordInput = ""
+                                    showPasswordEditor = false
+                                }
+                            },
+                            enabled = !uiState.isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Save Password")
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                OutlinedButton(
+                    onClick = onRestartOnboarding,
+                    enabled = !uiState.isBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Re-run Onboarding Wizard")
+                }
+
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "SolVelt v${BuildConfig.VERSION_NAME} · Proxy: ${BuildConfig.SOLVELT_PROXY_URL.removePrefix("https://")}",
+                    style = SolVeltTextStyles.Address,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}

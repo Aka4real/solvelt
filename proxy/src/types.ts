@@ -6,6 +6,7 @@ export type VerifyReceiptStatus = "PAID" | "UNDERPAID" | "PENDING" | "FAILED";
 
 export interface Env {
   SOLVELT_KV: KVNamespace;
+  SOLVELT_DB?: D1Database;
   ANDROID_PACKAGE_NAME: string;
   DEFAULT_CLUSTER: string;
   COINGECKO_API_KEY?: string;
@@ -42,3 +43,63 @@ export interface RwaWhitelistSnapshot {
   byMint: Record<string, RwaWhitelistEntry>;
   bySymbol: Record<string, RwaWhitelistEntry[]>;
 }
+
+export type AccountRole = "personal" | "merchant" | "both";
+
+export type AuthProvider = "email" | "wallet" | "both";
+
+export interface UserProfileDto {
+  id: string;
+  email: string | null;
+  walletAddress: string | null;
+  authProvider: AuthProvider;
+  hasPassword: boolean;
+  accountRole: AccountRole;
+  fullName: string;
+  displayHandle: string;
+  phone: string;
+  country: string;
+  preferredCurrency: string;
+  onboardingCompleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MerchantProfileDto {
+  userId: string;
+  businessName: string;
+  businessCategory: string;
+  businessAddress: string;
+  businessEmail: string;
+  businessPhone: string;
+  taxId: string;
+  taxRateBps: number;
+  taxLabel: string;
+  invoicePrefix: string;
+  defaultCurrency: string;
+  receivingWallet: string;
+  receiptFooter: string;
+  logoBase64: string;
+  isRegistered: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthResponseDto {
+  token: string;
+  expiresAt: string;
+  isNewUser: boolean;
+  user: UserProfileDto;
+  merchant: MerchantProfileDto;
+}
+
+export interface WalletNonceResponseDto {
+  nonce: string;
+  domain: string;
+  uri: string;
+  statement: string;
+  issuedAt: string;
+  expirationTime: string;
+  message: string;
+}
+

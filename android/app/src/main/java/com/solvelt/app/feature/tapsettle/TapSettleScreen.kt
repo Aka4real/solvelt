@@ -82,6 +82,8 @@ import com.solvelt.app.core.solana.SolanaPda
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
 import com.solvelt.app.core.ui.VerifiedPaidCelebration
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.account.MerchantLogoAvatar
+import com.solvelt.app.feature.account.MerchantProfile
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.SolVeltTheme
 import com.solvelt.app.ui.theme.semantic
@@ -125,6 +127,7 @@ fun TapSettleScreen(
     onSelectTipPercent: (Int) -> Unit = {},
     onSelectSplitCount: (Int) -> Unit = {},
     onClearReceiptHistory: () -> Unit = {},
+    onOpenMerchantSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val motion = MaterialTheme.motionScheme
@@ -187,6 +190,7 @@ fun TapSettleScreen(
                     onRetryVerify = onRetryVerify,
                     onResetInvoice = onResetInvoice,
                     onClearReceiptHistory = onClearReceiptHistory,
+                    onOpenMerchantSettings = onOpenMerchantSettings,
                 )
                 TapSettleMode.BUYER -> BuyerModeContent(
                     uiState = uiState,
@@ -290,6 +294,7 @@ private fun MerchantModeContent(
     onRetryVerify: () -> Unit,
     onResetInvoice: () -> Unit,
     onClearReceiptHistory: () -> Unit,
+    onOpenMerchantSettings: () -> Unit,
 ) {
     val invoice = uiState.invoice
     Column(
@@ -310,6 +315,7 @@ private fun MerchantModeContent(
                 onSelectMerchantMode = onSelectMerchantMode,
                 onCustomMerchantChange = onCustomMerchantChange,
                 onCreateInvoice = onCreateInvoice,
+                onOpenMerchantSettings = onOpenMerchantSettings,
             )
         } else {
             MerchantActiveInvoiceCard(
@@ -357,24 +363,32 @@ private fun MerchantPosCard(
     onSelectMerchantMode: (MerchantTargetMode) -> Unit,
     onCustomMerchantChange: (String) -> Unit,
     onCreateInvoice: () -> Unit,
+    onOpenMerchantSettings: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
     val usdcRate = uiState.rates?.usdcRates?.get(uiState.currency)
     val parsedAmount = uiState.amountInput.toDoubleOrNull()
-    val effectiveFiat = parsedAmount?.takeIf { it > 0.0 }?.let {
-        TapSettleStateMachine.computeTippedSplitFiatAmount(
+    val registeredMerchant = uiState.merchantProfile.takeIf { it.hasBusinessDetails }
+    val activeTaxBps = registeredMerchant?.taxRateBps ?: 0
+    val taxLabel = registeredMerchant?.taxLabel?.trim()?.ifBlank { "VAT" } ?: "VAT"
+
+    val breakdown = parsedAmount?.takeIf { it > 0.0 }?.let {
+        TapSettleStateMachine.computeInvoiceBreakdown(
             baseFiatAmount = it,
+            taxRateBps = activeTaxBps,
             tipPercent = uiState.tipPercent,
             splitCount = uiState.splitCount,
         )
     }
+    val effectiveFiat = breakdown?.perSplitFiat
     val indicativeUsdc = if (effectiveFiat != null && effectiveFiat > 0.0 && usdcRate != null) {
         TapSettleStateMachine.computeIndicativeUsdc(effectiveFiat, usdcRate)
     } else {
         null
     }
+    val hasAdjustment = activeTaxBps > 0 || uiState.tipPercent > 0 || uiState.splitCount > 1
     val formattedInput = formatLiveTypedAmount(uiState.currency, uiState.amountInput)
-    val formattedEffective = if (effectiveFiat != null && (uiState.tipPercent > 0 || uiState.splitCount > 1)) {
+    val formattedEffective = if (effectiveFiat != null && hasAdjustment) {
         TapSettleStateMachine.formatFiatAmount(uiState.currency, effectiveFiat)
     } else {
         formattedInput
@@ -395,6 +409,70 @@ private fun MerchantPosCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Compact Merchant Branding Strip
+            Surface(
+                onClick = onOpenMerchantSettings,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (registeredMerchant != null) {
+                        MerchantLogoAvatar(
+                            logoBase64 = registeredMerchant.logoBase64,
+                            businessName = registeredMerchant.businessName,
+                            size = 34.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = registeredMerchant.businessName,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sub = buildList {
+                                if (registeredMerchant.businessCategory.isNotBlank()) add(registeredMerchant.businessCategory)
+                                if (registeredMerchant.taxRateBps > 0) add("${registeredMerchant.taxLabel} ${registeredMerchant.taxPercentDisplay}")
+                                if (registeredMerchant.taxId.isNotBlank()) add(registeredMerchant.taxId)
+                            }.joinToString(" · ")
+                            if (sub.isNotBlank()) {
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    } else {
+                        Text(
+                            text = "Personal / Demo POS · Tap to register business profile & tax →",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
             // Currency picker + inline FX refresh
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -454,9 +532,12 @@ private fun MerchantPosCard(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                if (uiState.tipPercent > 0 || uiState.splitCount > 1) {
+                if (hasAdjustment) {
                     val adjustmentText = buildList {
-                        add("Base $formattedInput")
+                        add("Subtotal $formattedInput")
+                        if (activeTaxBps > 0 && breakdown != null) {
+                            add("+$taxLabel ${MerchantProfile.formatTaxBps(activeTaxBps)}")
+                        }
                         if (uiState.tipPercent > 0) add("+${uiState.tipPercent}% tip")
                         if (uiState.splitCount > 1) add("÷${uiState.splitCount} split")
                     }.joinToString(" · ")
@@ -600,10 +681,16 @@ private fun MerchantPosCard(
             PosNumericKeypad(onKeyPress = onKeypadPress)
 
             // Progressive-Disclosure Recipient Bar
+            val bizWallet = uiState.merchantProfile.receivingWallet.trim()
             val recipientSummary = when (uiState.merchantMode) {
                 MerchantTargetMode.CONNECTED_WALLET -> connectedPubkey?.let {
                     "My Wallet · ${it.take(4)}…${it.takeLast(4)}"
                 } ?: "My Wallet (connect above)"
+                MerchantTargetMode.BUSINESS_WALLET -> when {
+                    bizWallet.isBlank() -> "Business Wallet (set in Settings)"
+                    bizWallet.endsWith(".skr", ignoreCase = true) -> "Business · $bizWallet"
+                    else -> "Business · ${bizWallet.take(4)}…${bizWallet.takeLast(4)}"
+                }
                 MerchantTargetMode.DEMO_MERCHANT ->
                     "Test Merchant · ${DEMO_MERCHANT_ADDRESS.take(4)}…${DEMO_MERCHANT_ADDRESS.takeLast(4)}"
                 MerchantTargetMode.CUSTOM -> {
@@ -661,10 +748,15 @@ private fun MerchantPosCard(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             MerchantTargetMode.entries.forEach { mode ->
+                                val modeEnabled = when (mode) {
+                                    MerchantTargetMode.CONNECTED_WALLET -> connectedPubkey != null
+                                    MerchantTargetMode.BUSINESS_WALLET -> bizWallet.isNotBlank()
+                                    MerchantTargetMode.DEMO_MERCHANT, MerchantTargetMode.CUSTOM -> true
+                                }
                                 FilterChip(
                                     selected = uiState.merchantMode == mode,
                                     onClick = { onSelectMerchantMode(mode) },
-                                    enabled = mode != MerchantTargetMode.CONNECTED_WALLET || connectedPubkey != null,
+                                    enabled = modeEnabled,
                                     label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
                                 )
                             }
@@ -783,6 +875,75 @@ private fun PosNumericKeypad(
 }
 
 @Composable
+private fun InvoiceMerchantBrandingBlock(
+    profile: MerchantInvoiceSnapshot,
+    clusterLabel: String,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            MerchantLogoAvatar(
+                logoBase64 = profile.logoBase64,
+                businessName = profile.businessName,
+                size = 40.dp,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = profile.businessName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = buildList {
+                    if (profile.businessCategory.isNotBlank()) add(profile.businessCategory)
+                    if (profile.taxId.isNotBlank()) add("ID: ${profile.taxId}")
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val contact = buildList {
+                    if (profile.businessAddress.isNotBlank()) add(profile.businessAddress)
+                    if (profile.businessPhone.isNotBlank()) add(profile.businessPhone)
+                    else if (profile.businessEmail.isNotBlank()) add(profile.businessEmail)
+                }.joinToString(" · ")
+                if (contact.isNotBlank()) {
+                    Text(
+                        text = contact,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(
+                text = clusterLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
+    }
+}
+
+@Composable
 private fun MerchantActiveInvoiceCard(
     invoice: TapSettleInvoice,
     nfcActive: Boolean,
@@ -840,6 +1001,13 @@ private fun MerchantActiveInvoiceCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+                if (invoice.taxRateBps > 0 && !invoice.subtotalFiatDisplay.isNullOrBlank() && !invoice.taxFiatDisplay.isNullOrBlank()) {
+                    Text(
+                        text = "Subtotal ${invoice.subtotalFiatDisplay} + ${invoice.taxLabel} (${MerchantProfile.formatTaxBps(invoice.taxRateBps)}) ${invoice.taxFiatDisplay}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Text(
                     text = "Target: ${invoice.targetUsdcDisplay} USDC · ${invoice.cluster.label}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -848,31 +1016,39 @@ private fun MerchantActiveInvoiceCard(
                 )
             }
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            val merchantProfile = invoice.merchantProfile
+            if (merchantProfile != null && merchantProfile.businessName.isNotBlank()) {
+                InvoiceMerchantBrandingBlock(
+                    profile = merchantProfile,
+                    clusterLabel = "${invoice.cluster.label} · USDC",
+                )
+            } else {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
-                    Text(
-                        text = "SOLVELT POS TERMINAL",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = "${invoice.cluster.label} · USDC",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "SOLVELT POS TERMINAL",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "${invoice.cluster.label} · USDC",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                 }
             }
 
@@ -889,6 +1065,14 @@ private fun MerchantActiveInvoiceCard(
                 style = SolVeltTextStyles.Address,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            if (!merchantProfile?.receiptFooter.isNullOrBlank()) {
+                Text(
+                    text = "\"${merchantProfile?.receiptFooter}\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             if (nfcActive) {
                 Surface(
@@ -1393,13 +1577,20 @@ private fun BuyerHeroCheckoutCard(
             }
 
             // 2. Hero Amount Block
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val primaryHeadline = invoice.fiatDisplay ?: "${invoice.targetUsdcDisplay} USDC"
                 Text(
                     text = primaryHeadline,
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (invoice.taxRateBps > 0 && !invoice.subtotalFiatDisplay.isNullOrBlank() && !invoice.taxFiatDisplay.isNullOrBlank()) {
+                    Text(
+                        text = "Subtotal ${invoice.subtotalFiatDisplay} + ${invoice.taxLabel} (${MerchantProfile.formatTaxBps(invoice.taxRateBps)}) ${invoice.taxFiatDisplay}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1421,6 +1612,14 @@ private fun BuyerHeroCheckoutCard(
                     }
                 }
 
+                invoice.merchantProfile?.takeIf { it.businessName.isNotBlank() }?.let { profile ->
+                    Spacer(modifier = Modifier.height(2.dp))
+                    InvoiceMerchantBrandingBlock(
+                        profile = profile,
+                        clusterLabel = "${invoice.cluster.label} · USDC",
+                    )
+                }
+
                 val merchantText = if (invoice.skrDomain != null && resolvedPubkey != null) {
                     "${invoice.skrDomain} (${resolvedPubkey.take(4)}…${resolvedPubkey.takeLast(4)})"
                 } else {
@@ -1432,6 +1631,15 @@ private fun BuyerHeroCheckoutCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                val footerNote = invoice.merchantProfile?.receiptFooter?.takeIf { it.isNotBlank() }
+                if (footerNote != null) {
+                    Text(
+                        text = "\"$footerNote\"",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             // 3. Slim 6-Segment Linear Progress Bar
@@ -1888,6 +2096,19 @@ private fun BuyerInvoiceHeaderSummary(
             invoice.fiatDisplay?.let {
                 Text(text = it, style = MaterialTheme.typography.headlineMedium)
             }
+            if (invoice.taxRateBps > 0 && !invoice.subtotalFiatDisplay.isNullOrBlank() && !invoice.taxFiatDisplay.isNullOrBlank()) {
+                Text(
+                    text = "Subtotal ${invoice.subtotalFiatDisplay} + ${invoice.taxLabel} (${MerchantProfile.formatTaxBps(invoice.taxRateBps)}) ${invoice.taxFiatDisplay}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            invoice.merchantProfile?.takeIf { it.businessName.isNotBlank() }?.let { profile ->
+                InvoiceMerchantBrandingBlock(
+                    profile = profile,
+                    clusterLabel = "${invoice.cluster.label} · USDC",
+                )
+            }
             LifecycleProgressBar(invoice = invoice)
         }
     }
@@ -2065,6 +2286,25 @@ private fun SettlementStatusCard(
                     amountLabel = "+${receivedFmt ?: invoice.targetUsdcDisplay} $unit",
                     subtitle = "VERIFIED PAID ON-CHAIN · ${invoice.invoiceId}",
                 )
+                invoice.merchantProfile?.takeIf { it.businessName.isNotBlank() }?.let { profile ->
+                    InvoiceMerchantBrandingBlock(
+                        profile = profile,
+                        clusterLabel = "${invoice.cluster.label} · $unit",
+                    )
+                }
+                if (invoice.taxRateBps > 0 && !invoice.subtotalFiatDisplay.isNullOrBlank() && !invoice.taxFiatDisplay.isNullOrBlank()) {
+                    Text(
+                        text = "Subtotal ${invoice.subtotalFiatDisplay} + ${invoice.taxLabel} (${MerchantProfile.formatTaxBps(invoice.taxRateBps)}) ${invoice.taxFiatDisplay}",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                val paidFooter = invoice.merchantProfile?.receiptFooter?.takeIf { it.isNotBlank() }
+                if (paidFooter != null) {
+                    Text(
+                        text = "\"$paidFooter\"",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             } else {
                 Text(
                     text = when (invoice.stage) {
@@ -2158,6 +2398,10 @@ private fun SettlementStatusCard(
                                 invoiceId = invoice.invoiceId,
                                 cluster = invoice.cluster.proxyCluster,
                                 fiatDisplay = invoice.fiatDisplay.orEmpty(),
+                                subtotalFiatDisplay = invoice.subtotalFiatDisplay.orEmpty(),
+                                taxLabel = invoice.taxLabel,
+                                taxRateBps = invoice.taxRateBps,
+                                taxFiatDisplay = invoice.taxFiatDisplay.orEmpty(),
                                 receivedDisplay = "+$resolvedReceived $unit",
                                 receivedUsdcEquivalent = invoice.targetUsdcDisplay.toDoubleOrNull() ?: 0.0,
                                 settlementSymbol = unit,
@@ -2170,6 +2414,7 @@ private fun SettlementStatusCard(
                                 tipPercent = invoice.tipPercent,
                                 splitCount = invoice.splitCount,
                                 verifiedAtEpochMs = System.currentTimeMillis(),
+                                merchantProfile = invoice.merchantProfile,
                             )
                         ReceiptCardRenderer.exportAndShareReceipt(context, storedRecord)
                             .onFailure { shareError = it.message ?: "Unable to share receipt PNG" }
@@ -2353,8 +2598,24 @@ private fun VerifiedReceiptsLedgerCard(
                                 )
                             }
 
+                            val merchantDisplay = rec.merchantProfile?.businessName?.takeIf { it.isNotBlank() }
+                                ?: rec.merchantLabel
+                            if (merchantDisplay.isNotBlank()) {
+                                Text(
+                                    text = merchantDisplay,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
                             val metaLine = buildList {
                                 if (rec.fiatDisplay.isNotBlank()) add(rec.fiatDisplay)
+                                if (rec.taxRateBps > 0 && rec.taxFiatDisplay.isNotBlank()) {
+                                    add("incl. ${rec.taxLabel} ${rec.taxFiatDisplay}")
+                                }
                                 if (rec.tipPercent > 0) add("+${rec.tipPercent}% tip")
                                 if (rec.splitCount > 1) add("1/${rec.splitCount} split")
                                 add(dateFmt)

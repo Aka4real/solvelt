@@ -6,6 +6,8 @@ import com.solvelt.app.core.network.FiatRatesData
 import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.network.PosQuoteResponseDto
 import com.solvelt.app.core.network.VerifyReceiptResponseDto
+import com.solvelt.app.feature.account.MerchantProfile
+import kotlinx.serialization.Serializable
 
 enum class TapSettleMode(val label: String) {
     MERCHANT("Merchant POS"),
@@ -30,9 +32,24 @@ enum class PaymentStage(val stepIndex: Int, val label: String) {
 
 enum class MerchantTargetMode(val label: String) {
     CONNECTED_WALLET("Connected Wallet"),
+    BUSINESS_WALLET("Business Wallet"),
     DEMO_MERCHANT("Test Merchant"),
     CUSTOM("Custom / .skr"),
 }
+
+@Serializable
+data class MerchantInvoiceSnapshot(
+    val businessName: String,
+    val businessCategory: String = "",
+    val businessAddress: String = "",
+    val businessEmail: String = "",
+    val businessPhone: String = "",
+    val taxId: String = "",
+    val taxRateBps: Int = 0,
+    val taxLabel: String = "VAT",
+    val receiptFooter: String = "",
+    val logoBase64: String = "",
+)
 
 data class LensRugTokenShortcut(
     val mint: String,
@@ -52,6 +69,10 @@ data class TapSettleInvoice(
     val fiatCurrency: FiatCurrency? = null,
     val fiatAmount: Double? = null,
     val fiatDisplay: String? = null,
+    val subtotalFiatDisplay: String? = null,
+    val taxLabel: String = "VAT",
+    val taxRateBps: Int = 0,
+    val taxFiatDisplay: String? = null,
     val tipPercent: Int = 0,
     val splitCount: Int = 1,
     val targetUsdcDisplay: String,
@@ -67,6 +88,7 @@ data class TapSettleInvoice(
     val explorerUrl: String? = null,
     val verifyResult: VerifyReceiptResponseDto? = null,
     val statusMessage: String? = null,
+    val merchantProfile: MerchantInvoiceSnapshot? = null,
 ) {
     val effectiveMerchantPubkey: String?
         get() = quote?.merchantPubkey ?: resolvedMerchantPubkey
@@ -87,6 +109,7 @@ data class TapSettleUiState(
     val merchantMode: MerchantTargetMode = MerchantTargetMode.DEMO_MERCHANT,
     val merchantModeUserSelected: Boolean = false,
     val customMerchantInput: String = "",
+    val merchantProfile: MerchantProfile = MerchantProfile(),
     val rates: FiatRatesData? = null,
     val ratesLoading: Boolean = false,
     val ratesError: String? = null,

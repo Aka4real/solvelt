@@ -106,3 +106,43 @@ fun PulseIcon(modifier: Modifier = Modifier) {
         )
     }
 }
+
+/** Gear icon for the Settings & Merchant Profile tab. */
+@Composable
+fun SettingsIcon(modifier: Modifier = Modifier) {
+    val color = LocalContentColor.current
+    Canvas(modifier.size(24.dp)) {
+        val w = size.width
+        val h = size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val strokeWidth = w * 0.085f
+        drawCircle(
+            color = color,
+            radius = w * 0.14f,
+            center = Offset(cx, cy),
+            style = Stroke(width = strokeWidth),
+        )
+        val teeth = 8
+        val innerR = w * 0.27f
+        val outerR = w * 0.39f
+        drawCircle(
+            color = color,
+            radius = innerR,
+            center = Offset(cx, cy),
+            style = Stroke(width = strokeWidth * 0.9f),
+        )
+        for (i in 0 until teeth) {
+            val angle = (i * 45.0) * (Math.PI / 180.0)
+            val cosA = kotlin.math.cos(angle).toFloat()
+            val sinA = kotlin.math.sin(angle).toFloat()
+            drawLine(
+                color = color,
+                start = Offset(cx + cosA * innerR, cy + sinA * innerR),
+                end = Offset(cx + cosA * outerR, cy + sinA * outerR),
+                strokeWidth = strokeWidth * 1.05f,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}

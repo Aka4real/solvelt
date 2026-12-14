@@ -12,6 +12,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -466,6 +467,152 @@ data class SgtCheckResponseDto(
 )
 
 @Serializable
+data class UserProfileDto(
+    val id: String,
+    val email: String? = null,
+    val walletAddress: String? = null,
+    val authProvider: String = "email",
+    val hasPassword: Boolean = false,
+    val accountRole: String = "personal",
+    val fullName: String = "",
+    val displayHandle: String = "",
+    val phone: String = "",
+    val country: String = "Nigeria",
+    val preferredCurrency: String = "ngn",
+    val onboardingCompleted: Boolean = false,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class MerchantProfileDto(
+    val userId: String = "",
+    val businessName: String = "",
+    val businessCategory: String = "Retail",
+    val businessAddress: String = "",
+    val businessEmail: String = "",
+    val businessPhone: String = "",
+    val taxId: String = "",
+    val taxRateBps: Int = 0,
+    val taxLabel: String = "VAT",
+    val invoicePrefix: String = "SV",
+    val defaultCurrency: String = "ngn",
+    val receivingWallet: String = "",
+    val receiptFooter: String = "Thank you for your business!",
+    val logoBase64: String = "",
+    val isRegistered: Boolean = false,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class AuthSessionResponseDto(
+    val token: String,
+    val expiresAt: String = "",
+    val isNewUser: Boolean = false,
+    val user: UserProfileDto,
+    val merchant: MerchantProfileDto,
+)
+
+@Serializable
+data class ProfileEnvelopeResponseDto(
+    val user: UserProfileDto,
+    val merchant: MerchantProfileDto,
+)
+
+@Serializable
+data class OkResponseDto(
+    val ok: Boolean = true,
+)
+
+@Serializable
+data class UserEnvelopeResponseDto(
+    val ok: Boolean = true,
+    val user: UserProfileDto,
+)
+
+@Serializable
+data class EmailSignUpRequestDto(
+    val email: String,
+    val password: String,
+    val fullName: String = "",
+    val preferredCurrency: String = "ngn",
+    val country: String = "Nigeria",
+    val deviceLabel: String = "Android",
+)
+
+@Serializable
+data class EmailSignInRequestDto(
+    val email: String,
+    val password: String,
+    val deviceLabel: String = "Android",
+)
+
+@Serializable
+data class ChangePasswordRequestDto(
+    val currentPassword: String? = null,
+    val newPassword: String,
+    val email: String? = null,
+)
+
+@Serializable
+data class WalletNonceRequestDto(
+    val walletAddress: String? = null,
+)
+
+@Serializable
+data class WalletNonceResponseDto(
+    val nonce: String,
+    val domain: String,
+    val uri: String,
+    val statement: String,
+    val issuedAt: String,
+    val expirationTime: String,
+    val message: String,
+)
+
+@Serializable
+data class WalletVerifyRequestDto(
+    val walletAddress: String,
+    val nonce: String,
+    val signedMessageBase64: String,
+    val signatureBase64: String,
+    val linkToCurrentSession: Boolean = false,
+    val deviceLabel: String = "Android",
+)
+
+@Serializable
+data class UpdateUserProfileRequestDto(
+    val fullName: String,
+    val displayHandle: String,
+    val email: String? = null,
+    val phone: String,
+    val country: String,
+    val preferredCurrency: String,
+    val accountRole: String,
+    val onboardingCompleted: Boolean? = null,
+)
+
+@Serializable
+data class UpdateMerchantProfileRequestDto(
+    val businessName: String,
+    val businessCategory: String,
+    val businessAddress: String,
+    val businessEmail: String,
+    val businessPhone: String,
+    val taxId: String,
+    val taxRateBps: Int,
+    val taxLabel: String,
+    val invoicePrefix: String,
+    val defaultCurrency: String,
+    val receivingWallet: String,
+    val receiptFooter: String,
+    val logoBase64: String,
+    val isRegistered: Boolean,
+    val completeOnboarding: Boolean? = null,
+)
+
+@Serializable
 data class ProxyErrorDto(
     val error: String? = null,
     val router: String? = null,
@@ -599,6 +746,111 @@ class SolVeltApiClient(
     suspend fun fetchSolanaRwaMarkets(): SolanaRwaMarketsResponseDto {
         val response = client.get("$cleanBase/v1/rwas/solana") {
             header(HttpHeaders.Accept, ContentType.Application.Json)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun signUpWithEmail(request: EmailSignUpRequestDto): AuthSessionResponseDto {
+        val response = client.post("$cleanBase/v1/auth/signup") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            setBody(request)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun signInWithEmail(request: EmailSignInRequestDto): AuthSessionResponseDto {
+        val response = client.post("$cleanBase/v1/auth/signin") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            setBody(request)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun requestWalletNonce(walletAddress: String? = null): WalletNonceResponseDto {
+        val response = client.post("$cleanBase/v1/auth/wallet/nonce") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            setBody(WalletNonceRequestDto(walletAddress = walletAddress))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun verifyWalletSignIn(
+        request: WalletVerifyRequestDto,
+        bearerToken: String? = null,
+    ): AuthSessionResponseDto {
+        val response = client.post("$cleanBase/v1/auth/wallet/verify") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            bearerToken?.takeIf { it.isNotBlank() }?.let {
+                header(HttpHeaders.Authorization, "Bearer $it")
+            }
+            setBody(request)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun signOut(bearerToken: String): OkResponseDto {
+        val response = client.post("$cleanBase/v1/auth/signout") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun changePassword(
+        bearerToken: String,
+        request: ChangePasswordRequestDto,
+    ): UserEnvelopeResponseDto {
+        val response = client.post("$cleanBase/v1/auth/change-password") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            setBody(request)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun fetchMyProfile(bearerToken: String): ProfileEnvelopeResponseDto {
+        val response = client.get("$cleanBase/v1/profile/me") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun updateUserProfile(
+        bearerToken: String,
+        request: UpdateUserProfileRequestDto,
+    ): ProfileEnvelopeResponseDto {
+        val response = client.put("$cleanBase/v1/profile/user") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            setBody(request)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun updateMerchantProfile(
+        bearerToken: String,
+        request: UpdateMerchantProfileRequestDto,
+    ): ProfileEnvelopeResponseDto {
+        val response = client.put("$cleanBase/v1/profile/merchant") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            setBody(request)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun completeOnboarding(bearerToken: String): ProfileEnvelopeResponseDto {
+        val response = client.post("$cleanBase/v1/profile/onboarding/complete") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
         }
         return decodeOrThrow(response)
     }

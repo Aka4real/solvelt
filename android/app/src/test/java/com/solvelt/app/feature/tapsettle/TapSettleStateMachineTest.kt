@@ -185,4 +185,61 @@ class TapSettleStateMachineTest {
         assertEquals(0.0, TapSettleStateMachine.computeTippedSplitFiatAmount(0.0, 10, 2), 1e-6)
         assertEquals(0.0, TapSettleStateMachine.computeTippedSplitFiatAmount(-50.0, 10, 2), 1e-6)
     }
+
+    @Test
+    fun computesInvoiceBreakdownWithTaxTipAndSplit() {
+        val plain = TapSettleStateMachine.computeInvoiceBreakdown(
+            baseFiatAmount = 10_000.0,
+            taxRateBps = 0,
+            tipPercent = 0,
+            splitCount = 1,
+        )
+        assertEquals(10_000.0, plain.subtotalFiat, 1e-6)
+        assertEquals(0, plain.taxRateBps)
+        assertEquals(0.0, plain.taxFiat, 1e-6)
+        assertEquals(10_000.0, plain.grossTotalFiat, 1e-6)
+        assertEquals(10_000.0, plain.perSplitFiat, 1e-6)
+
+        val vatOnly = TapSettleStateMachine.computeInvoiceBreakdown(
+            baseFiatAmount = 10_000.0,
+            taxRateBps = 750,
+            tipPercent = 0,
+            splitCount = 1,
+        )
+        assertEquals(750, vatOnly.taxRateBps)
+        assertEquals(750.0, vatOnly.taxFiat, 1e-6)
+        assertEquals(10_750.0, vatOnly.grossTotalFiat, 1e-6)
+        assertEquals(10_750.0, vatOnly.perSplitFiat, 1e-6)
+
+        val vatTipSplit = TapSettleStateMachine.computeInvoiceBreakdown(
+            baseFiatAmount = 10_000.0,
+            taxRateBps = 750,
+            tipPercent = 10,
+            splitCount = 2,
+        )
+        assertEquals(10_000.0, vatTipSplit.subtotalFiat, 1e-6)
+        assertEquals(750.0, vatTipSplit.taxFiat, 1e-6)
+        assertEquals(1_000.0, vatTipSplit.tipFiat, 1e-6)
+        assertEquals(11_750.0, vatTipSplit.grossTotalFiat, 1e-6)
+        assertEquals(5_875.0, vatTipSplit.perSplitFiat, 1e-6)
+
+        val zeroAndClamped = TapSettleStateMachine.computeInvoiceBreakdown(
+            baseFiatAmount = 0.0,
+            taxRateBps = -100,
+            tipPercent = 20,
+            splitCount = 4,
+        )
+        assertEquals(0, zeroAndClamped.taxRateBps)
+        assertEquals(0.0, zeroAndClamped.grossTotalFiat, 1e-6)
+        assertEquals(0.0, zeroAndClamped.perSplitFiat, 1e-6)
+
+        val maxTax = TapSettleStateMachine.computeInvoiceBreakdown(
+            baseFiatAmount = -25.0,
+            taxRateBps = 9999,
+            tipPercent = 0,
+            splitCount = 1,
+        )
+        assertEquals(5000, maxTax.taxRateBps)
+        assertEquals(0.0, maxTax.grossTotalFiat, 1e-6)
+    }
 }

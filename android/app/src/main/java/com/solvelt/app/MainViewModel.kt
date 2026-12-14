@@ -16,6 +16,12 @@ import com.solvelt.app.core.solana.SolanaRpc
 import com.solvelt.app.core.solana.TransferTx
 import com.solvelt.app.core.wallet.SolVeltWalletManager
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.account.AccountController
+import com.solvelt.app.feature.account.AccountRole
+import com.solvelt.app.feature.account.AccountUiState
+import com.solvelt.app.feature.account.AuthEntryMode
+import com.solvelt.app.feature.account.MerchantDraft
+import com.solvelt.app.feature.account.UserDraft
 import com.solvelt.app.feature.lensrug.LensRugController
 import com.solvelt.app.feature.lensrug.LensRugUiState
 import com.solvelt.app.feature.pulse.PulseController
@@ -44,18 +50,26 @@ enum class SolVeltTab(val title: String) {
     TapSettle("TapSettle"),
     LensRug("LensRug"),
     Pulse("Pulse"),
+    Settings("Settings"),
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val wallet = SolVeltWalletManager(application, viewModelScope)
     private val api = SolVeltApiClient()
+    private val account = AccountController(
+        wallet = wallet,
+        api = api,
+        scope = viewModelScope,
+        appContext = application.applicationContext,
+    )
     private val tapSettle = TapSettleController(
         wallet = wallet,
         api = api,
         scope = viewModelScope,
         nfcAvailable = NdefInvoiceStore.isNfcHardwareAvailable(application),
         appContext = application.applicationContext,
+        accountState = account.state,
     )
     private val lensRug = LensRugController(
         wallet = wallet,
@@ -72,6 +86,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val dialogs = wallet.dialogs
     val walletState: StateFlow<WalletUiState> = wallet.state
     val cluster: StateFlow<ClusterConfig> = wallet.cluster
+    val accountState: StateFlow<AccountUiState> = account.state
     val tapSettleState: StateFlow<TapSettleUiState> = tapSettle.state
     val lensRugState: StateFlow<LensRugUiState> = lensRug.state
     val pulseState: StateFlow<PulseUiState> = pulse.state
@@ -114,6 +129,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissWalletError() = wallet.clearError()
 
+    // Auth, Onboarding & Settings
+    fun selectAuthMode(mode: AuthEntryMode) = account.selectAuthMode(mode)
+    fun updateAuthEmail(value: String) = account.updateEmailInput(value)
+    fun updateAuthPassword(value: String) = account.updatePasswordInput(value)
+    fun updateAuthConfirmPassword(value: String) = account.updateConfirmPasswordInput(value)
+    fun updateAuthSignUpFullName(value: String) = account.updateSignUpFullNameInput(value)
+    fun signInWithEmail() = account.signInWithEmail()
+    fun signUpWithEmail() = account.signUpWithEmail()
+    fun signInWithSolanaWallet(host: ComponentActivity) = account.signInWithSolanaWallet(host)
+    fun linkSolanaWallet(host: ComponentActivity) = account.linkSolanaWallet(host)
+    fun continueAsGuest() = account.continueAsGuest()
+    fun openAuthFromSettings(mode: AuthEntryMode) = account.openAuthFromSettings(mode)
+    fun closeAuthOverlay() = account.closeAuthOverlay()
+    fun selectOnboardingRole(role: AccountRole) = account.selectOnboardingRole(role)
+    fun proceedFromRoleSelection() = account.proceedFromRoleSelection()
+    fun goBackOnboardingStep() = account.goBackOnboardingStep()
+    fun restartOnboarding() = account.restartOnboarding()
+    fun cancelOnboardingOverride() = account.cancelOnboardingOverride()
+    fun updateUserDraft(transform: (UserDraft) -> UserDraft) = account.updateUserDraft(transform)
+    fun saveUserOnboarding() = account.saveUserOnboarding()
+    fun updateMerchantDraft(transform: (MerchantDraft) -> MerchantDraft) = account.updateMerchantDraft(transform)
+    fun pickMerchantLogoUri(uri: Uri) = account.pickMerchantLogoFromUri(uri)
+    fun removeMerchantLogo() = account.removeMerchantLogo()
+    fun useConnectedWalletForMerchant() = account.useConnectedWalletForMerchant()
+    fun saveMerchantOnboarding() = account.saveMerchantOnboarding()
+    fun skipMerchantOnboarding() = account.skipMerchantOnboarding()
+    fun saveUserProfileFromSettings() = account.saveUserProfileFromSettings()
+    fun saveMerchantProfileFromSettings() = account.saveMerchantProfileFromSettings()
+    fun changePassword(
+        currentPassword: String?,
+        newPassword: String,
+        emailForWalletUser: String?,
+        onDone: () -> Unit,
+    ) = account.changePassword(currentPassword, newPassword, emailForWalletUser, onDone)
+    fun refreshAccountProfile() = account.refreshProfile()
+    fun signOutAccount() {
+        account.signOut()
+        _selectedTab.value = SolVeltTab.TapSettle
+    }
+    fun clearAccountMessages() = account.clearMessages()
+
     // TapSettle
     fun selectTapSettleMode(mode: TapSettleMode) =
         tapSettle.selectMode(mode, cluster.value, connectedPubkey())
@@ -133,6 +189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateManualUriInput(raw: String) = tapSettle.updateManualUriInput(raw)
 
     fun handleIncomingSolanaPayUri(rawUri: String) {
+        account.bypassAuthGateForDeepLink()
         _selectedTab.value = SolVeltTab.TapSettle
         tapSettle.ingestSolanaPayUri(rawUri, cluster.value, connectedPubkey())
     }
@@ -170,11 +227,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissLensRugError() = lensRug.dismissError()
 
     fun handleSharedText(rawText: String) {
+        account.bypassAuthGateForDeepLink()
         _selectedTab.value = SolVeltTab.LensRug
         lensRug.ingestRawInput(rawText, sourceLabel = "Shared Link / Text")
     }
 
     fun handleSharedImageUri(context: Context, uri: Uri) {
+        account.bypassAuthGateForDeepLink()
         _selectedTab.value = SolVeltTab.LensRug
         lensRug.ingestSharedImage(context.applicationContext, uri)
     }
@@ -190,6 +249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleSolVeltDeepLink(uri: Uri) {
+        account.bypassAuthGateForDeepLink()
         val raw = uri.toString()
         val rebalanceMint = PulseFormatter.parseRebalanceMint(raw)
         if (rebalanceMint != null) {

@@ -146,6 +146,67 @@ object TapSettleStateMachine {
         }
     }
 
+    data class InvoiceAmountBreakdown(
+        val subtotalFiat: Double,
+        val taxRateBps: Int,
+        val taxFiat: Double,
+        val tipPercent: Int,
+        val tipFiat: Double,
+        val grossTotalFiat: Double,
+        val splitCount: Int,
+        val perSplitFiat: Double,
+    )
+
+    /**
+     * Fixed-point calculation for POS subtotal + optional automatic tax/VAT + tip + check splitting.
+     * Both tax and tip are computed on [baseFiatAmount] before equal split division.
+     */
+    fun computeInvoiceBreakdown(
+        baseFiatAmount: Double,
+        taxRateBps: Int = 0,
+        tipPercent: Int = 0,
+        splitCount: Int = 1,
+    ): InvoiceAmountBreakdown {
+        val safeSplit = splitCount.coerceIn(1, 16)
+        val safeTip = tipPercent.coerceIn(0, 100)
+        val safeTaxBps = taxRateBps.coerceIn(0, 5000)
+        if (!baseFiatAmount.isFinite() || baseFiatAmount <= 0.0) {
+            return InvoiceAmountBreakdown(
+                subtotalFiat = 0.0,
+                taxRateBps = safeTaxBps,
+                taxFiat = 0.0,
+                tipPercent = safeTip,
+                tipFiat = 0.0,
+                grossTotalFiat = 0.0,
+                splitCount = safeSplit,
+                perSplitFiat = 0.0,
+            )
+        }
+        val baseBd = BigDecimal.valueOf(baseFiatAmount)
+        val taxBd = baseBd
+            .multiply(BigDecimal.valueOf(safeTaxBps.toLong()))
+            .divide(BigDecimal.valueOf(10_000L), 8, RoundingMode.HALF_UP)
+        val tipBd = baseBd
+            .multiply(BigDecimal.valueOf(safeTip.toLong()))
+            .divide(BigDecimal.valueOf(100L), 8, RoundingMode.HALF_UP)
+        val grossBd = baseBd.add(taxBd).add(tipBd)
+        val perSplitBd = if (safeSplit == 1) {
+            grossBd
+        } else {
+            grossBd.divide(BigDecimal.valueOf(safeSplit.toLong()), 8, RoundingMode.HALF_UP)
+        }
+        return InvoiceAmountBreakdown(
+            subtotalFiat = baseBd.toDouble(),
+            taxRateBps = safeTaxBps,
+            taxFiat = taxBd.toDouble(),
+            tipPercent = safeTip,
+            tipFiat = tipBd.toDouble(),
+            grossTotalFiat = grossBd.toDouble(),
+            splitCount = safeSplit,
+            perSplitFiat = perSplitBd.toDouble(),
+        )
+    }
+
     /**
      * Fixed-point calculation for POS tip percentage and equal check splitting.
      */
