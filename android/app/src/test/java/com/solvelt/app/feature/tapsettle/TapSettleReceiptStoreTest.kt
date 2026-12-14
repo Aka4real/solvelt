@@ -83,6 +83,7 @@ class TapSettleReceiptStoreTest {
             taxLabel = "VAT",
             taxRateBps = 750,
             taxFiatDisplay = "₦750",
+            itemNote = "Single Origin Pour-Over",
             merchantLabel = "Kopa Cafe",
             merchantProfile = MerchantInvoiceSnapshot(
                 businessName = "Kopa Cafe",
@@ -102,8 +103,9 @@ class TapSettleReceiptStoreTest {
         val restored = TapSettleReceiptStore(persistence = backend, maxEntries = 5)
         assertEquals(1, restored.records.value.size)
         assertEquals(branded, restored.records.value.first())
+        assertEquals("Single Origin Pour-Over", restored.records.value.first().itemNote)
 
-        // Legacy v1 receipt JSON without subtotal/tax/merchantProfile fields deserializes cleanly.
+        // Legacy v1 receipt JSON without subtotal/tax/itemNote/merchantProfile fields deserializes cleanly.
         val legacyJson = """
             [
               {
@@ -132,6 +134,7 @@ class TapSettleReceiptStoreTest {
         assertEquals(0, rec.taxRateBps)
         assertEquals("VAT", rec.taxLabel)
         assertEquals("", rec.subtotalFiatDisplay)
+        assertEquals("", rec.itemNote)
         assertNull(rec.merchantProfile)
     }
 }

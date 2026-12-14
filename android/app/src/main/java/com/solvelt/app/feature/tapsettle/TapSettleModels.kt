@@ -88,6 +88,7 @@ data class TapSettleInvoice(
     val explorerUrl: String? = null,
     val verifyResult: VerifyReceiptResponseDto? = null,
     val statusMessage: String? = null,
+    val itemNote: String = "",
     val merchantProfile: MerchantInvoiceSnapshot? = null,
 ) {
     val effectiveMerchantPubkey: String?
@@ -127,6 +128,7 @@ data class TapSettleUiState(
     val errorMessage: String? = null,
     val tipPercent: Int = 0,
     val splitCount: Int = 1,
+    val itemNote: String = "",
     val receiptHistory: List<VerifiedReceiptRecord> = emptyList(),
     val todayVerifiedCount: Int = 0,
     val todayVerifiedUsdcTotal: Double = 0.0,

@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
                             onDismissError = viewModel::dismissTapSettleError,
                             onSelectTipPercent = viewModel::selectTapSettleTipPercent,
                             onSelectSplitCount = viewModel::selectTapSettleSplitCount,
+                            onItemNoteChange = viewModel::updateTapSettleItemNote,
                             onClearReceiptHistory = viewModel::clearTapSettleReceipts,
                             onOpenMerchantSettings = { viewModel.selectTab(SolVeltTab.Settings) },
                         ),

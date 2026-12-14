@@ -30,6 +30,7 @@ data class VerifiedReceiptRecord(
     val slot: Long? = null,
     val tipPercent: Int = 0,
     val splitCount: Int = 1,
+    val itemNote: String = "",
     val verifiedAtEpochMs: Long,
     val merchantProfile: MerchantInvoiceSnapshot? = null,
 )

@@ -106,7 +106,7 @@ object ReceiptCardRenderer {
         val profile = record.merchantProfile
         val hasBrandBlock = profile != null && profile.businessName.isNotBlank()
 
-        if (hasBrandBlock && profile != null) {
+        if (profile != null && profile.businessName.isNotBlank()) {
             // Merchant Business Branding Strip (y = 200..294)
             val boxRect = RectF(104f, 200f, CARD_WIDTH - 104f, 294f)
             val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -299,6 +299,9 @@ object ReceiptCardRenderer {
         val rows = buildList {
             add("Invoice" to record.invoiceId)
             add("Merchant" to record.merchantLabel.take(26))
+            if (record.itemNote.isNotBlank()) {
+                add("Item" to record.itemNote.trim())
+            }
             if (record.taxRateBps > 0 && record.subtotalFiatDisplay.isNotBlank() && record.taxFiatDisplay.isNotBlank()) {
                 val pctStr = if (record.taxRateBps % 100 == 0) {
                     "${record.taxRateBps / 100}%"
@@ -315,7 +318,11 @@ object ReceiptCardRenderer {
         }
 
         var rowY = dividerY + 46f
-        val rowStep = if (rows.size >= 8) 46f else 52f
+        val rowStep = when {
+            rows.size >= 9 -> 41f
+            rows.size == 8 -> 46f
+            else -> 52f
+        }
         rows.forEach { (k, v) ->
             canvas.drawText(k, 104f, rowY, labelPaint)
             canvas.drawText(ellipsizeToWidth(v, valuePaint, 520f), CARD_WIDTH - 104f, rowY, valuePaint)

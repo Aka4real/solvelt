@@ -218,6 +218,12 @@ class TapSettleController(
         }
     }
 
+    fun updateItemNote(raw: String) {
+        _state.update {
+            it.copy(itemNote = raw.take(64), errorMessage = null)
+        }
+    }
+
     fun clearReceiptHistory() {
         receiptStore?.clearAll()
         _state.update {
@@ -272,6 +278,7 @@ class TapSettleController(
         _state.update {
             it.copy(
                 invoice = null,
+                itemNote = "",
                 nfcBroadcastActive = false,
                 externalSignatureInput = "",
                 isBusy = false,
@@ -665,6 +672,7 @@ class TapSettleController(
             selectedInputMint = cluster.usdcMint,
             selectedTokenSymbol = "USDC",
             selectedTokenDecimals = TapSettleStateMachine.USDC_DECIMALS,
+            itemNote = snap.itemNote.trim(),
             merchantProfile = merchantSnapshot,
         )
 
@@ -1299,6 +1307,7 @@ class TapSettleController(
                 slot = slot,
                 tipPercent = paid.tipPercent,
                 splitCount = paid.splitCount,
+                itemNote = paid.itemNote,
                 verifiedAtEpochMs = System.currentTimeMillis(),
                 merchantProfile = paid.merchantProfile,
             ),

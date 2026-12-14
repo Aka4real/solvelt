@@ -130,6 +130,7 @@ data class TapSettleCallbacks(
     val onDismissError: () -> Unit = {},
     val onSelectTipPercent: (Int) -> Unit = {},
     val onSelectSplitCount: (Int) -> Unit = {},
+    val onItemNoteChange: (String) -> Unit = {},
     val onClearReceiptHistory: () -> Unit = {},
     val onOpenMerchantSettings: () -> Unit = {},
 )
@@ -361,6 +362,7 @@ fun SolVeltApp(
                                 onDismissError = tapSettleCallbacks.onDismissError,
                                 onSelectTipPercent = tapSettleCallbacks.onSelectTipPercent,
                                 onSelectSplitCount = tapSettleCallbacks.onSelectSplitCount,
+                                onItemNoteChange = tapSettleCallbacks.onItemNoteChange,
                                 onClearReceiptHistory = tapSettleCallbacks.onClearReceiptHistory,
                                 onOpenMerchantSettings = tapSettleCallbacks.onOpenMerchantSettings,
                             )

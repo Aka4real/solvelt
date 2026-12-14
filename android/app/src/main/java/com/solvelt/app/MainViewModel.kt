@@ -179,6 +179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTapSettlePreset(amount: Long) = tapSettle.selectPresetAmount(amount)
     fun selectTapSettleTipPercent(tipPercent: Int) = tapSettle.selectTipPercent(tipPercent)
     fun selectTapSettleSplitCount(splitCount: Int) = tapSettle.selectSplitCount(splitCount)
+    fun updateTapSettleItemNote(note: String) = tapSettle.updateItemNote(note)
     fun clearTapSettleReceipts() = tapSettle.clearReceiptHistory()
     fun selectTapSettleMerchantMode(mode: MerchantTargetMode) = tapSettle.selectMerchantMode(mode)
     fun updateTapSettleCustomMerchant(addr: String) = tapSettle.updateCustomMerchantInput(addr)

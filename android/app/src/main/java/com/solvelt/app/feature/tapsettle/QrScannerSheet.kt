@@ -1,16 +1,25 @@
 package com.solvelt.app.feature.tapsettle
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,9 +28,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,7 +60,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -60,10 +91,8 @@ import com.solvelt.app.ui.theme.SolVeltTextStyles
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Native CameraX + ZXing QR Scanner Bottom Sheet with emulator-friendly manual URI paste fallback.
- * Zero WebViews.
- */
+private val ScannerEmerald = Color(0xFF2CE5B5)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun QrScannerSheet(
@@ -73,10 +102,12 @@ fun QrScannerSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
+
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -84,13 +115,17 @@ fun QrScannerSheet(
         )
     }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var torchEnabled by remember { mutableStateOf(false) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasCameraPermission = granted
         if (!granted) {
-            cameraError = "Camera permission denied. Grant access or paste a solana: URI below."
+            cameraError = "Camera access denied. Paste a Solana Pay URI below."
+        } else {
+            cameraError = null
         }
     }
 
@@ -107,77 +142,144 @@ fun QrScannerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Scan Solana Pay QR", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = onDismiss) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Scan Solana Pay QR",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Center the merchant invoice inside the frame",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text("Close")
                 }
             }
 
             if (hasCameraPermission && cameraError == null) {
                 CameraQrPreviewBox(
-                    onQrDetected = onQrDetected,
+                    torchEnabled = torchEnabled,
+                    onTorchSupportChanged = { supported -> hasFlashUnit = supported },
+                    onToggleTorch = { torchEnabled = !torchEnabled },
+                    hasFlashUnit = hasFlashUnit,
+                    onQrDetected = { uri ->
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        onQrDetected(uri)
+                    },
                     onCameraUnavailable = { msg -> cameraError = msg },
-                )
-                Text(
-                    text = "Point camera at a SolVelt or Solana Pay QR code.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = cameraError ?: "Camera permission is required for live QR scanning.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = cameraError ?: "Camera permission is needed to scan printed QR invoices.",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (!hasCameraPermission) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
-                                onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                                onClick = {
+                                    cameraError = null
+                                    permissionLauncher.launch(Manifest.permission.CAMERA)
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text("Allow Camera")
+                                Text(if (hasCameraPermission) "Retry Camera" else "Allow Camera")
                             }
                         }
                     }
                 }
             }
 
+            Text(
+                text = "Or paste a payment link",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             OutlinedTextField(
                 value = manualUriInput,
                 onValueChange = onManualUriChange,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Or paste Solana Pay URI") },
-                placeholder = { Text("solana:<merchant>?amount=18.16&spl-token=...") },
+                shape = RoundedCornerShape(16.dp),
+                label = { Text("Solana Pay URI") },
+                placeholder = { Text("solana:G2FA…noY?amount=15.40&spl-token=…") },
                 textStyle = SolVeltTextStyles.Address,
                 maxLines = 3,
+                trailingIcon = {
+                    TextButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            val clipText = clipboard?.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                ?.trim()
+                            if (!clipText.isNullOrBlank()) {
+                                onManualUriChange(clipText)
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("Paste")
+                    }
+                },
             )
 
-            Button(
-                onClick = { onQrDetected(manualUriInput.trim()) },
-                enabled = manualUriInput.trim().startsWith("solana:", ignoreCase = true),
-                shapes = ButtonDefaults.shapes(),
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Load Pasted Invoice")
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp),
+                ) {
+                    Text("Cancel")
+                }
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        onQrDetected(manualUriInput.trim())
+                    },
+                    enabled = manualUriInput.trim().startsWith("solana:", ignoreCase = true),
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier
+                        .weight(1.6f)
+                        .heightIn(min = 52.dp),
+                ) {
+                    Text("Load Invoice")
+                }
             }
         }
     }
@@ -185,6 +287,10 @@ fun QrScannerSheet(
 
 @Composable
 private fun CameraQrPreviewBox(
+    torchEnabled: Boolean,
+    hasFlashUnit: Boolean,
+    onTorchSupportChanged: (Boolean) -> Unit,
+    onToggleTorch: () -> Unit,
     onQrDetected: (String) -> Unit,
     onCameraUnavailable: (String) -> Unit,
 ) {
@@ -192,45 +298,45 @@ private fun CameraQrPreviewBox(
     val lifecycleOwner = LocalLifecycleOwner.current
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
     val detectedFlag = remember { AtomicBoolean(false) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
-    val reader = remember {
+    val zxingReader = remember {
         MultiFormatReader().apply {
-            setHints(
-                mapOf(
-                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                    DecodeHintType.TRY_HARDER to true,
-                ),
-            )
+            setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
         }
     }
 
     val previewView = remember {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
 
+    LaunchedEffect(boundCamera, torchEnabled) {
+        val cam = boundCamera ?: return@LaunchedEffect
+        runCatching { cam.cameraControl.enableTorch(torchEnabled) }
+    }
+
     DisposableEffect(lifecycleOwner) {
-        val mainExecutor = ContextCompat.getMainExecutor(context)
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
+        val mainExecutor = ContextCompat.getMainExecutor(context)
 
         cameraProviderFuture.addListener(
             {
                 runCatching {
                     val provider = cameraProviderFuture.get()
                     boundProvider = provider
-
                     val preview = Preview.Builder().build().apply {
                         surfaceProvider = previewView.surfaceProvider
                     }
-
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                         .apply {
                             setAnalyzer(analyzerExecutor) { imageProxy ->
-                                decodeQrFrame(imageProxy, reader) { rawText ->
+                                decodeQrFrame(imageProxy, zxingReader) { rawText ->
                                     if (rawText.trim().startsWith("solana:", ignoreCase = true) &&
                                         detectedFlag.compareAndSet(false, true)
                                     ) {
@@ -241,12 +347,14 @@ private fun CameraQrPreviewBox(
                         }
 
                     provider.unbindAll()
-                    provider.bindToLifecycle(
+                    val camera = provider.bindToLifecycle(
                         lifecycleOwner,
                         CameraSelector.DEFAULT_BACK_CAMERA,
                         preview,
                         analysis,
                     )
+                    boundCamera = camera
+                    onTorchSupportChanged(camera.cameraInfo.hasFlashUnit())
                 }.onFailure { err ->
                     onCameraUnavailable(err.message ?: "Camera hardware unavailable on this device.")
                 }
@@ -255,21 +363,150 @@ private fun CameraQrPreviewBox(
         )
 
         onDispose {
+            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
             runCatching { boundProvider?.unbindAll() }
+            boundCamera = null
             analyzerExecutor.shutdown()
         }
     }
 
+    val infiniteTransition = rememberInfiniteTransition(label = "qrScanBeam")
+    val beamProgress by infiniteTransition.animateFloat(
+        initialValue = 0.08f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1750, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "scanBeamY",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(260.dp)
-            .clip(RoundedCornerShape(16.dp)),
+            .height(280.dp)
+            .clip(RoundedCornerShape(22.dp)),
     ) {
         AndroidView(
             factory = { previewView },
             modifier = Modifier.fillMaxSize(),
         )
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val boxSide = minOf(size.width, size.height) * 0.68f
+            val left = (size.width - boxSide) / 2f
+            val top = (size.height - boxSide) / 2f
+            val reticleRect = Rect(left, top, left + boxSide, top + boxSide)
+
+            val vignettePath = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(0f, 0f, size.width, size.height))
+                addRoundRect(
+                    RoundRect(
+                        rect = reticleRect,
+                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                    ),
+                )
+            }
+            drawPath(vignettePath, color = Color(0x94090B12))
+
+            // Animated horizontal scan laser line inside reticle
+            val beamY = top + boxSide * beamProgress
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        ScannerEmerald,
+                        Color.Transparent,
+                    ),
+                    startX = left + 10.dp.toPx(),
+                    endX = left + boxSide - 10.dp.toPx(),
+                ),
+                start = Offset(left + 10.dp.toPx(), beamY),
+                end = Offset(left + boxSide - 10.dp.toPx(), beamY),
+                strokeWidth = 2.5.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+
+            // Four corner brackets
+            val stroke = 3.5.dp.toPx()
+            val arm = 24.dp.toPx()
+            val brackets = listOf(
+                // Top-left
+                listOf(Offset(left, top + arm), Offset(left, top), Offset(left + arm, top)),
+                // Top-right
+                listOf(Offset(left + boxSide - arm, top), Offset(left + boxSide, top), Offset(left + boxSide, top + arm)),
+                // Bottom-left
+                listOf(Offset(left, top + boxSide - arm), Offset(left, top + boxSide), Offset(left + arm, top + boxSide)),
+                // Bottom-right
+                listOf(Offset(left + boxSide - arm, top + boxSide), Offset(left + boxSide, top + boxSide), Offset(left + boxSide, top + boxSide - arm)),
+            )
+            brackets.forEach { pts ->
+                val cornerPath = Path().apply {
+                    moveTo(pts[0].x, pts[0].y)
+                    lineTo(pts[1].x, pts[1].y)
+                    lineTo(pts[2].x, pts[2].y)
+                }
+                drawPath(
+                    path = cornerPath,
+                    color = ScannerEmerald,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xAA0A0D16),
+            ) {
+                Text(
+                    text = "LIVE QR FINDER",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ScannerEmerald,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            if (hasFlashUnit) {
+                Surface(
+                    onClick = onToggleTorch,
+                    shape = CircleShape,
+                    color = if (torchEnabled) ScannerEmerald else Color(0xAA0A0D16),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics {
+                            contentDescription = if (torchEnabled) "Turn camera flashlight off" else "Turn camera flashlight on"
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        val iconTint = if (torchEnabled) Color(0xFF0A0D16) else Color.White
+                        Canvas(modifier = Modifier.size(20.dp)) {
+                            val bolt = Path().apply {
+                                moveTo(size.width * 0.56f, size.height * 0.08f)
+                                lineTo(size.width * 0.22f, size.height * 0.54f)
+                                lineTo(size.width * 0.50f, size.height * 0.54f)
+                                lineTo(size.width * 0.42f, size.height * 0.92f)
+                                lineTo(size.width * 0.78f, size.height * 0.44f)
+                                lineTo(size.width * 0.50f, size.height * 0.44f)
+                                close()
+                            }
+                            drawPath(bolt, color = iconTint)
+                        }
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.size(1.dp))
+            }
+        }
     }
 }
 
