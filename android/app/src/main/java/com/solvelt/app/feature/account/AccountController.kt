@@ -278,28 +278,34 @@ class AccountController(
                 val hintPubkey = (wallet.state.value as? WalletUiState.Connected)?.pubkey
                 val nonceRes = api.requestWalletNonce(hintPubkey)
 
+                // Omit chainId so account sign-in works cleanly with Phantom even when SolVelt
+                // is on Devnet (backend verifies domain, nonce, and Ed25519 signature).
                 val payload = SeekerSignInPayload(
                     domain = nonceRes.domain,
                     statement = nonceRes.statement,
                     uri = nonceRes.uri,
                     version = "1",
-                    chainId = wallet.cluster.value.seekerChain,
+                    chainId = null,
                     nonce = nonceRes.nonce,
                     issuedAt = nonceRes.issuedAt,
                     expirationTime = nonceRes.expirationTime,
                 )
 
-                _state.update { it.copy(busyLabel = "Approve sign-in in your wallet…") }
+                val walletLabel = wallet.installedWalletInfo.value.primaryWalletName ?: "your wallet"
+                _state.update { it.copy(busyLabel = "Approve sign-in in $walletLabel…") }
                 val siws = wallet.signIn(host, payload).getOrElse { err ->
                     val seekerErr = err as? SeekerConnectException
                     if (err is WalletBusyException || seekerErr?.code == SeekerConnectException.Code.CANCELLED) {
                         _state.update { it.copy(isBusy = false, busyLabel = null) }
                     } else {
+                        val friendlyMsg = (wallet.state.value as? WalletUiState.Error)?.message
+                            ?: err.message
+                            ?: "Wallet sign-in failed"
                         _state.update {
                             it.copy(
                                 isBusy = false,
                                 busyLabel = null,
-                                errorMessage = err.message ?: "Wallet sign-in cancelled",
+                                errorMessage = friendlyMsg,
                             )
                         }
                     }

@@ -26,6 +26,7 @@ import com.solana.mobilewalletadapter.common.protocol.SessionProperties.Protocol
 import com.solana.mobilewalletadapter.common.signin.SignInWithSolana
 import com.solana.mobilewalletadapter.common.util.Base58
 import com.solana.mobilewalletadapter.common.util.NotifyOnCompleteFuture
+import com.solanamobile.seekerconnect.DEFAULT_FIRST_CONNECT_WALLET_BASE_URI
 import com.solanamobile.seekerconnect.SeekerAccount
 import com.solanamobile.seekerconnect.SeekerAuthorization
 import com.solanamobile.seekerconnect.SeekerConnectConfig
@@ -63,9 +64,55 @@ internal data class WalletTargetSpec(
     val walletPackage: String?,
 )
 
+/** Summary of MWA-compatible wallets detected on this device for wallet-aware UX & diagnostics. */
+data class InstalledWalletInfo(
+    val availability: WalletAvailability = WalletAvailability.NONE,
+    val primaryWalletName: String? = null,
+    val primaryWalletPackage: String? = null,
+    val installedPackages: Set<String> = emptySet(),
+) {
+    val isPhantomPrimary: Boolean
+        get() = primaryWalletPackage == PACKAGE_PHANTOM ||
+            (installedPackages.size == 1 && PACKAGE_PHANTOM in installedPackages)
+
+    val isCertifiedSeeker: Boolean
+        get() = availability == WalletAvailability.CERTIFIED
+
+    companion object {
+        const val PACKAGE_PHANTOM = "app.phantom"
+        const val PACKAGE_SOLFLARE = "com.solflare.mobile"
+        const val PACKAGE_BACKPACK = "app.backpack.mobile"
+        const val PACKAGE_SEEKER = "com.solanamobile.wallet"
+        const val PACKAGE_JUPITER = "com.jup.ag.mobile"
+        const val PACKAGE_FAKE_WALLET = "com.solana.mobilewalletadapter.fakewallet"
+
+        private val KNOWN_NAMES = mapOf(
+            PACKAGE_PHANTOM to "Phantom",
+            PACKAGE_SOLFLARE to "Solflare",
+            PACKAGE_BACKPACK to "Backpack",
+            PACKAGE_SEEKER to "Seeker Wallet",
+            PACKAGE_JUPITER to "Jupiter Mobile",
+            PACKAGE_FAKE_WALLET to "Fake Wallet",
+        )
+
+        fun displayNameForPackage(packageManager: PackageManager, pkg: String): String {
+            KNOWN_NAMES[pkg]?.let { return it }
+            return runCatching {
+                val appInfo = packageManager.getApplicationInfo(pkg, 0)
+                packageManager.getApplicationLabel(appInfo).toString().trim()
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Solana Wallet"
+        }
+    }
+}
+
 /**
  * Resolves which MWA endpoint/package to target without calling Android framework classes directly,
  * making wallet-targeting rules pure and unit-testable.
+ *
+ * Importantly, when [installedMwaPackages] is empty (e.g. OEM package-visibility quirk), this
+ * falls back to the generic `solana-wallet:` intent rather than pre-throwing [Code.NO_WALLET_FOUND],
+ * letting Android's ActivityManager perform the authoritative dispatch (and throwing
+ * `NO_WALLET_FOUND` only if `ActivityNotFoundException` actually occurs).
  */
 internal object WalletTargetResolver {
     fun resolve(
@@ -80,9 +127,6 @@ internal object WalletTargetResolver {
                 return WalletTargetSpec(endpointBaseUri = baseUri, walletPackage = resolvedPkg)
             }
         }
-        if (installedMwaPackages.isEmpty()) {
-            throw SeekerConnectException(Code.NO_WALLET_FOUND, "No Mobile Wallet Adapter wallet is installed")
-        }
         if (installedMwaPackages.size == 1) {
             // Bypass Android's ResolverActivity chooser when exactly one MWA wallet is installed.
             return WalletTargetSpec(
@@ -96,12 +140,16 @@ internal object WalletTargetResolver {
 
 /**
  * Guards when a delayed close of [LocalAssociationScenario] may tear down an un-associated session.
- * Upstream MwaSeekerLink closes immediately inside `ActivityResultCallback`; on singleTask/trampoline
- * wallets and Samsung choosers that cancels the session before `ws://127.0.0.1:<port>` connects.
+ *
+ * Upstream `MwaSeekerLink` closes immediately inside `ActivityResultCallback`. On `singleTask` /
+ * React Native wallets like Phantom and on Samsung One UI, Android delivers `RESULT_CANCELED`
+ * synchronously on launch and may briefly bounce focus during trampoline → main activity /
+ * biometric unlock transitions. Generous grace windows prevent killing the WebSocket while the
+ * wallet is still starting up, while users can still cancel immediately via the progress dialog.
  */
 internal object AssociationClosePolicy {
-    const val EARLY_RESULT_GRACE_MS = 2_000L
-    const val RETURN_TO_APP_GRACE_MS = 2_500L
+    const val EARLY_RESULT_GRACE_MS = 10_000L
+    const val RETURN_TO_APP_GRACE_MS = 6_000L
     const val CLOSE_TIMEOUT_MS = 5_000L
 
     fun shouldCloseScenario(
@@ -120,12 +168,17 @@ internal object AssociationClosePolicy {
 /**
  * Hardened [SeekerLink] implementation over MWA [LocalAssociationScenario].
  *
- * Fixes three real-device failure modes in upstream `MwaSeekerLink`:
+ * Fixes real-device failure modes with Phantom, Solflare, Backpack, and Seeker wallets:
  * 1. Waits for `host.lifecycle.withResumed` before launching the wallet intent.
- * 2. Bypasses chooser disambiguation when a single MWA wallet is installed.
- * 3. Does not kill [LocalAssociationScenario] synchronously on `onActivityResult(RESULT_CANCELED)`:
- *    uses pause/resume lifecycle + grace timers so `singleTask`/trampoline wallets can launch and
- *    bind `ws://127.0.0.1:<port>/solana-wallet` reliably on both first and subsequent connects.
+ * 2. Launches the wallet intent FIRST (with automatic generic `solana-wallet:` fallback on
+ *    `ActivityNotFoundException`), then starts `LocalAssociationScenario` in the same main-thread
+ *    turn so initial fast WebSocket retries aren't wasted before dispatch.
+ * 3. Bypasses chooser disambiguation when a single MWA wallet is installed, without pre-aborting
+ *    when OEM package queries return empty.
+ * 4. Uses generous lifecycle grace timers instead of killing `LocalAssociationScenario` on
+ *    `singleTask` `onActivityResult(RESULT_CANCELED)` or trampoline focus bounces.
+ * 5. Hardens `authorize` (with automatic SIWS fallback to `signMessagesDetached`) and
+ *    `getCapabilities` (non-fatal default fallback if a wallet closes after `authorize`).
  */
 class SolVeltMwaSeekerLink internal constructor(
     context: Context,
@@ -135,14 +188,30 @@ class SolVeltMwaSeekerLink internal constructor(
 
     private val packageManager = context.applicationContext.packageManager
 
-    override fun walletAvailability(config: SeekerConnectConfig): WalletAvailability {
+    fun inspectInstalledWallets(
+        firstConnectWalletBaseUri: String = DEFAULT_FIRST_CONNECT_WALLET_BASE_URI,
+    ): InstalledWalletInfo {
         val mwaPackages = mwaWallets()
-        return when {
-            walletFor(config.firstConnectWalletBaseUri, mwaPackages) != null -> WalletAvailability.CERTIFIED
+        val certifiedPkg = walletFor(firstConnectWalletBaseUri, mwaPackages)
+        val availability = when {
+            certifiedPkg != null -> WalletAvailability.CERTIFIED
             mwaPackages.isNotEmpty() -> WalletAvailability.OTHER
             else -> WalletAvailability.NONE
         }
+        val primaryPkg = certifiedPkg ?: mwaPackages.singleOrNull() ?: mwaPackages.firstOrNull {
+            it == InstalledWalletInfo.PACKAGE_PHANTOM || it == InstalledWalletInfo.PACKAGE_SOLFLARE
+        } ?: mwaPackages.firstOrNull()
+        val primaryName = primaryPkg?.let { InstalledWalletInfo.displayNameForPackage(packageManager, it) }
+        return InstalledWalletInfo(
+            availability = availability,
+            primaryWalletName = primaryName,
+            primaryWalletPackage = primaryPkg,
+            installedPackages = mwaPackages,
+        )
     }
+
+    override fun walletAvailability(config: SeekerConnectConfig): WalletAvailability =
+        inspectInstalledWallets(config.firstConnectWalletBaseUri).availability
 
     override suspend fun <T> transact(
         host: ComponentActivity,
@@ -159,11 +228,13 @@ class SolVeltMwaSeekerLink internal constructor(
         )
         val scenario = newScenario()
         val endpointUri = target.endpointBaseUri?.let(Uri::parse)
-        val intent = LocalAssociationIntentCreator
+        val targetedIntent = LocalAssociationIntentCreator
             .createAssociationIntent(endpointUri, scenario.port, scenario.session)
             .apply {
                 target.walletPackage?.let(::setPackage)
             }
+        val fallbackGenericIntent = LocalAssociationIntentCreator
+            .createAssociationIntent(null, scenario.port, scenario.session)
 
         Log.i(
             TAG,
@@ -177,6 +248,7 @@ class SolVeltMwaSeekerLink internal constructor(
         var ended = false
         var hostPaused = false
         var pendingCloseJob: Job? = null
+        var establishedRef: NotifyOnCompleteFuture<MobileWalletAdapterClient>? = null
         val timerScope = CoroutineScope(SupervisorJob() + mainDispatcher)
         var lifecycleObserver: DefaultLifecycleObserver? = null
 
@@ -184,17 +256,17 @@ class SolVeltMwaSeekerLink internal constructor(
             // Ensure previous chooser/wallet transitions have settled and host is RESUMED.
             host.lifecycle.withResumed { }
 
-            val established = scenario.start()
-
-            val registered = withContext(NonCancellable) {
+            val established = withContext(NonCancellable) {
                 onMain {
+                    fun isEstablishedDone(): Boolean = establishedRef?.isDone == true
+
                     fun scheduleDelayedClose(delayMs: Long, requireUnpaused: Boolean, reason: String) {
                         pendingCloseJob?.cancel()
                         pendingCloseJob = timerScope.launch {
                             delay(delayMs)
                             val resumed = host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                             if (AssociationClosePolicy.shouldCloseScenario(
-                                    establishedIsDone = established.isDone,
+                                    establishedIsDone = isEstablishedDone(),
                                     hostIsResumed = resumed,
                                     hostWasPaused = hostPaused,
                                     requireUnpaused = requireUnpaused,
@@ -214,7 +286,7 @@ class SolVeltMwaSeekerLink internal constructor(
                         }
 
                         override fun onResume(owner: LifecycleOwner) {
-                            if (hostPaused && !established.isDone) {
+                            if (hostPaused && !isEstablishedDone()) {
                                 scheduleDelayedClose(
                                     delayMs = AssociationClosePolicy.RETURN_TO_APP_GRACE_MS,
                                     requireUnpaused = false,
@@ -226,7 +298,7 @@ class SolVeltMwaSeekerLink internal constructor(
                     lifecycleObserver = observer
                     host.lifecycle.addObserver(observer)
 
-                    host.activityResultRegistry.register(
+                    val registered = host.activityResultRegistry.register(
                         "solvelt-seeker-connect-${UUID.randomUUID()}",
                         ActivityResultContracts.StartActivityForResult(),
                     ) { result ->
@@ -234,10 +306,12 @@ class SolVeltMwaSeekerLink internal constructor(
                         Log.d(
                             TAG,
                             "MWA onActivityResult: resultCode=${result.resultCode} hostPaused=$hostPaused " +
-                                "establishedDone=${established.isDone}",
+                                "establishedDone=${isEstablishedDone()}",
                         )
-                        if (!established.isDone) {
+                        if (!isEstablishedDone()) {
                             if (!hostPaused) {
+                                // `singleTask` wallets (including Phantom) deliver RESULT_CANCELED
+                                // synchronously before their UI opens; only close after a generous grace.
                                 scheduleDelayedClose(
                                     delayMs = AssociationClosePolicy.EARLY_RESULT_GRACE_MS,
                                     requireUnpaused = true,
@@ -253,16 +327,41 @@ class SolVeltMwaSeekerLink internal constructor(
                         }
                         if (ended) mainHandler.post { launcher?.unregister() }
                     }
-                }
-            }
-            launcher = registered
+                    launcher = registered
 
-            onMain {
-                try {
-                    registered.launch(intent)
-                    awaitingResult = true
-                } catch (e: ActivityNotFoundException) {
-                    throw SeekerConnectException(Code.NO_WALLET_FOUND, "No wallet handles the association intent", e)
+                    try {
+                        registered.launch(targetedIntent)
+                        awaitingResult = true
+                    } catch (primaryErr: ActivityNotFoundException) {
+                        if (target.endpointBaseUri != null || target.walletPackage != null) {
+                            Log.w(
+                                TAG,
+                                "Targeted MWA intent failed (${target.walletPackage}/${target.endpointBaseUri}); " +
+                                    "falling back to generic solana-wallet: intent",
+                                primaryErr,
+                            )
+                            try {
+                                registered.launch(fallbackGenericIntent)
+                                awaitingResult = true
+                            } catch (fallbackErr: ActivityNotFoundException) {
+                                throw SeekerConnectException(
+                                    Code.NO_WALLET_FOUND,
+                                    "No Solana wallet handles Mobile Wallet Adapter intents on this device",
+                                    fallbackErr,
+                                )
+                            }
+                        } else {
+                            throw SeekerConnectException(
+                                Code.NO_WALLET_FOUND,
+                                "No Solana wallet handles Mobile Wallet Adapter intents on this device",
+                                primaryErr,
+                            )
+                        }
+                    }
+
+                    // Start WebSocket backoff right after ActivityManager receives the launch intent,
+                    // in the same main-thread turn so callbacks always see non-null establishedRef.
+                    scenario.start().also { establishedRef = it }
                 }
             }
 
@@ -319,10 +418,19 @@ class SolVeltMwaSeekerLink internal constructor(
             ?.activityInfo?.packageName
             ?.takeIf { it in mwaPackages }
 
-    private fun mwaWallets(): Set<String> = packageManager
-        .queryIntentActivities(viewIntent(associationUri(null)), PackageManager.MATCH_DEFAULT_ONLY)
-        .map { it.activityInfo.packageName }
-        .toSet()
+    private fun mwaWallets(): Set<String> {
+        val browsable = packageManager
+            .queryIntentActivities(viewIntent(associationUri(null)), PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.activityInfo.packageName }
+            .toSet()
+        if (browsable.isNotEmpty()) return browsable
+
+        // Fallback query without MATCH_DEFAULT_ONLY / BROWSABLE in case of OEM profile quirks.
+        return packageManager
+            .queryIntentActivities(Intent(Intent.ACTION_VIEW, associationUri(null)), 0)
+            .map { it.activityInfo.packageName }
+            .toSet()
+    }
 
     private fun viewIntent(uri: Uri) = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
 
@@ -359,18 +467,38 @@ internal class SolVeltMwaSeekerWallet(
     ): SeekerAuthorization {
         val targetChain = chain ?: config.chain
         val siws = signInPayload?.toMwa()
-        val result = call {
-            if (protocolVersion == ProtocolVersion.LEGACY) {
+        val result = if (protocolVersion == ProtocolVersion.LEGACY) {
+            call {
                 if (authToken != null) {
                     client.reauthorize(identityUri, iconUri, identityName, authToken)
                 } else {
                     @Suppress("DEPRECATION")
                     client.authorize(identityUri, iconUri, identityName, LEGACY_CLUSTERS[targetChain] ?: targetChain)
                 }
-            } else {
-                client.authorize(identityUri, iconUri, identityName, targetChain, authToken, null, null, siws)
+            }
+        } else if (siws != null) {
+            try {
+                call {
+                    client.authorize(identityUri, iconUri, identityName, targetChain, authToken, null, null, siws)
+                }
+            } catch (e: SeekerConnectException) {
+                // Some wallets (including certain Phantom versions) reject inline SIWS payloads with
+                // a protocol error; fall back to plain authorize + signMessagesDetached in the same session.
+                if (e.code == Code.WALLET_ERROR) {
+                    Log.w(TAG, "Native SIWS authorize failed (${e.message}); falling back to authorize + signMessagesDetached")
+                    call {
+                        client.authorize(identityUri, iconUri, identityName, targetChain, authToken, null, null, null)
+                    }
+                } else {
+                    throw e
+                }
+            }
+        } else {
+            call {
+                client.authorize(identityUri, iconUri, identityName, targetChain, authToken, null, null, null)
             }
         }
+
         val signInResult = siws?.let { payload ->
             result.signInResult?.let {
                 SeekerSignInResult(Base58.encode(it.publicKey), it.publicKey, it.signedMessage, it.signature)
@@ -389,14 +517,28 @@ internal class SolVeltMwaSeekerWallet(
     }
 
     override suspend fun getCapabilities(): SeekerWalletCapabilities {
-        val capabilities = call { client.capabilities }
-        return SeekerWalletCapabilities(
-            maxMessagesPerRequest = capabilities.maxMessagesPerSigningRequest.takeIf { it > 0 },
-            maxTransactionsPerRequest = capabilities.maxTransactionsPerSigningRequest.takeIf { it > 0 },
-            supportedTransactionVersions = capabilities.supportedTransactionVersions.toList(),
-            features = capabilities.supportedOptionalFeatures.toList(),
-            supportsSignAndSendTransactions = capabilities.supportsSignAndSendTransactions,
-        )
+        return try {
+            val capabilities = call { client.capabilities }
+            SeekerWalletCapabilities(
+                maxMessagesPerRequest = capabilities.maxMessagesPerSigningRequest.takeIf { it > 0 },
+                maxTransactionsPerRequest = capabilities.maxTransactionsPerSigningRequest.takeIf { it > 0 },
+                supportedTransactionVersions = capabilities.supportedTransactionVersions.toList(),
+                features = capabilities.supportedOptionalFeatures.toList(),
+                supportsSignAndSendTransactions = capabilities.supportsSignAndSendTransactions,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Never fail an already-approved authorize() session if a wallet closes or rejects get_capabilities.
+            Log.w(TAG, "getCapabilities failed after authorize; using safe defaults", e)
+            SeekerWalletCapabilities(
+                maxMessagesPerRequest = 1,
+                maxTransactionsPerRequest = 1,
+                supportedTransactionVersions = listOf("legacy", 0),
+                features = emptyList(),
+                supportsSignAndSendTransactions = true,
+            )
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -453,6 +595,8 @@ internal class SolVeltMwaSeekerWallet(
     }
 
     private companion object {
+        const val TAG = "SolVeltWallet"
+
         val LEGACY_CLUSTERS = mapOf(
             ProtocolContract.CHAIN_SOLANA_MAINNET to ProtocolContract.CLUSTER_MAINNET_BETA,
             ProtocolContract.CHAIN_SOLANA_TESTNET to ProtocolContract.CLUSTER_TESTNET,

@@ -75,6 +75,7 @@ import com.solvelt.app.TestTxState
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.network.LiquidTokenDto
+import com.solvelt.app.core.wallet.InstalledWalletInfo
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.feature.account.AccountRole
 import com.solvelt.app.feature.account.AccountUiState
@@ -210,6 +211,7 @@ data class AccountCallbacks(
 @Composable
 fun SolVeltApp(
     wallet: WalletUiState,
+    installedWalletInfo: InstalledWalletInfo = InstalledWalletInfo(),
     cluster: ClusterConfig,
     testTx: TestTxState,
     selectedTab: SolVeltTab = SolVeltTab.TapSettle,
@@ -242,6 +244,7 @@ fun SolVeltApp(
         AuthOnboardingScreen(
             uiState = account,
             connectedWalletPubkey = connectedWalletPubkey,
+            detectedWalletName = installedWalletInfo.primaryWalletName,
             onSelectAuthMode = accountCallbacks.onSelectAuthMode,
             onEmailChange = accountCallbacks.onEmailChange,
             onPasswordChange = accountCallbacks.onPasswordChange,
@@ -440,6 +443,7 @@ fun SolVeltApp(
                                 uiState = account,
                                 cluster = cluster,
                                 connectedWalletPubkey = connectedWalletPubkey,
+                                detectedWalletName = installedWalletInfo.primaryWalletName,
                                 onSelectCluster = onSelectCluster,
                                 onOpenAuth = accountCallbacks.onOpenAuthFromSettings,
                                 onSignInWallet = accountCallbacks.onSignInWallet,

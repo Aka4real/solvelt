@@ -72,18 +72,50 @@ class SolVeltMwaSeekerLinkTest {
     }
 
     @Test
-    fun `resolve throws NO_WALLET_FOUND when zero MWA wallets are installed`() {
-        try {
-            WalletTargetResolver.resolve(
-                firstConnectWalletBaseUri = "https://connect.solanamobile.com",
-                walletUriBase = null,
-                installedMwaPackages = emptySet(),
-                resolveAppLinkPackage = { null },
-            )
-            fail("Expected SeekerConnectException(NO_WALLET_FOUND)")
-        } catch (e: SeekerConnectException) {
-            assertEquals(Code.NO_WALLET_FOUND, e.code)
-        }
+    fun `resolve falls back to generic solana-wallet intent when package query returns empty`() {
+        val target = WalletTargetResolver.resolve(
+            firstConnectWalletBaseUri = "https://connect.solanamobile.com",
+            walletUriBase = null,
+            installedMwaPackages = emptySet(),
+            resolveAppLinkPackage = { null },
+        )
+
+        assertNull(target.endpointBaseUri)
+        assertNull(target.walletPackage)
+    }
+
+    @Test
+    fun `grace timers allow singleTask Phantom cold start and trampoline handoff`() {
+        assertTrue(AssociationClosePolicy.EARLY_RESULT_GRACE_MS >= 8_000L)
+        assertTrue(AssociationClosePolicy.RETURN_TO_APP_GRACE_MS >= 5_000L)
+    }
+
+    @Test
+    fun `walletErrorCopy gives Phantom-specific Devnet Testnet Mode guidance`() {
+        val (title, body) = walletErrorCopy(
+            code = Code.SESSION_CLOSED,
+            walletLabel = "Phantom",
+            isPhantom = true,
+            cluster = com.solvelt.app.core.cluster.ClusterConfig.DEVNET,
+        )
+
+        assertTrue(title.contains("Closed"))
+        assertTrue(body.contains("Phantom"))
+        assertTrue(body.contains("Testnet Mode"))
+    }
+
+    @Test
+    fun `walletErrorCopy names installed wallet instead of Seeker on association failure`() {
+        val (title, body) = walletErrorCopy(
+            code = Code.ASSOCIATION_FAILED,
+            walletLabel = "Phantom",
+            isPhantom = true,
+            cluster = com.solvelt.app.core.cluster.ClusterConfig.MAINNET,
+        )
+
+        assertEquals("Could Not Reach Phantom", title)
+        assertTrue(body.contains("Phantom"))
+        assertFalse(body.contains("Seeker"))
     }
 
     @Test

@@ -85,6 +85,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val dialogs = wallet.dialogs
     val walletState: StateFlow<WalletUiState> = wallet.state
+    val installedWalletInfo = wallet.installedWalletInfo
     val cluster: StateFlow<ClusterConfig> = wallet.cluster
     val accountState: StateFlow<AccountUiState> = account.state
     val tapSettleState: StateFlow<TapSettleUiState> = tapSettle.state
@@ -116,6 +117,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connect(host: ComponentActivity) {
         host.lifecycleScope.launch { wallet.connect(host) }
+    }
+
+    fun switchClusterToMainnetAndConnect(host: ComponentActivity) {
+        _testTx.value = TestTxState.Idle
+        host.lifecycleScope.launch {
+            wallet.switchClusterAndConnect(host, ClusterConfig.MAINNET)
+        }
     }
 
     fun disconnect() {

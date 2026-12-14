@@ -24,11 +24,18 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
-            <category android:name="android.intent.category.BROWSABLE" />
-            <data
-                android:host="connect.solanamobile.com"
-                android:scheme="https" />
+            <data android:scheme="solana-wallet" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <package android:name="app.phantom" />
+        <package android:name="com.solflare.mobile" />
+        <package android:name="app.backpack.mobile" />
+        <package android:name="com.solanamobile.wallet" />
+        <package android:name="com.jup.ag.mobile" />
     </queries>
 
     <application

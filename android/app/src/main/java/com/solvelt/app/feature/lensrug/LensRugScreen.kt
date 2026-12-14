@@ -139,8 +139,75 @@ fun LensRugScreen(
                 onQuickBuyClick = onQuickBuyClick,
             )
         } else if (!uiState.xrayLoading) {
+            LensRugIdleGuideCard()
             CoinGeckoAttributionChip(isOnchainDex = true)
         }
+    }
+}
+
+@Composable
+private fun LensRugIdleGuideCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Instant 4-Pillar Forensic X-Ray",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Tap any Verified RWA above, pick a preset, paste a mint/DEX link, or share a token screenshot to SolVelt to inspect:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ForensicGuideBadge("RWA Whitelist", Modifier.weight(1f))
+                ForensicGuideBadge("Mint & Freeze", Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ForensicGuideBadge("Top-10 Holders", Modifier.weight(1f))
+                ForensicGuideBadge("Wash-Trade Scan", Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForensicGuideBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    ) {
+        Text(
+            text = "✓ $label",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+        )
     }
 }
 
@@ -231,13 +298,13 @@ private fun LiveVerifiedRwasStrip(
                     ) {
                         Column(
                             modifier = Modifier
-                                .width(150.dp)
+                                .width(160.dp)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -246,6 +313,7 @@ private fun LiveVerifiedRwasStrip(
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
                                 if (pct != null) {
                                     val arrow = if (isUp) "▲" else "▼"
@@ -254,6 +322,8 @@ private fun LiveVerifiedRwasStrip(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = deltaColor,
                                         fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -261,6 +331,7 @@ private fun LiveVerifiedRwasStrip(
                                 text = priceText,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
                             )
                             Text(
                                 text = item.issuerName.ifBlank { "Verified Issuer" },

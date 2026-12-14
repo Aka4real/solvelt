@@ -14,7 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.solanamobile.seekerconnect.compose.SeekerConnectDialogs
+import com.solvelt.app.core.wallet.SolVeltWalletDialogs
 import com.solvelt.app.ui.AccountCallbacks
 import com.solvelt.app.ui.LensRugCallbacks
 import com.solvelt.app.ui.PulseCallbacks
@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val wallet by viewModel.walletState.collectAsStateWithLifecycle()
+                val installedWalletInfo by viewModel.installedWalletInfo.collectAsStateWithLifecycle()
                 val cluster by viewModel.cluster.collectAsStateWithLifecycle()
                 val testTx by viewModel.testTx.collectAsStateWithLifecycle()
                 val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     SolVeltApp(
                         wallet = wallet,
+                        installedWalletInfo = installedWalletInfo,
                         cluster = cluster,
                         testTx = testTx,
                         selectedTab = selectedTab,
@@ -205,7 +207,11 @@ class MainActivity : ComponentActivity() {
                         onTestSignAndBroadcast = { viewModel.testDevnetSignAndBroadcast(this) },
                     )
                 }
-                SeekerConnectDialogs(viewModel.dialogs)
+                SolVeltWalletDialogs(
+                    state = viewModel.dialogs,
+                    onRetryConnect = { viewModel.connect(this) },
+                    onSwitchToMainnetAndRetry = { viewModel.switchClusterToMainnetAndConnect(this) },
+                )
             }
         }
     }

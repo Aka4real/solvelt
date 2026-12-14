@@ -1,21 +1,24 @@
 package com.solvelt.app.feature.lensrug
 
 import android.Manifest
-import android.content.ClipData
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
-import androidx.camera.compose.CameraXViewfinder
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
-import androidx.camera.core.SurfaceRequest
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.lifecycle.awaitInstance
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,10 +29,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,6 +44,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -58,14 +66,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
@@ -76,14 +93,17 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 
+private val LensRugReticleAccent = Color(0xFF9F8CFF)
+private val LensRugEmeraldAccent = Color(0xFF2CE5B5)
+
 /**
- * 100% native Compose CameraX scanner (`CameraXViewfinder` + ML Kit Barcode & Text Recognition).
- * Overlays floating Torch, Paste Mint, and Demo Preset controls cleanly (also usable on emulators
- * without physical cameras).
+ * 100% native Compose CameraX scanner (`PreviewView(COMPATIBLE)` + ML Kit Barcode & Text Recognition).
+ * Keeps the viewfinder completely unobstructed (only a sleek corner-bracket reticle, live pill, and
+ * compact corner torch toggle) and places Paste Mint and Instant Preset controls cleanly below it.
  */
 @ExperimentalLayoutApi
 @Composable
@@ -103,7 +123,6 @@ fun CameraXScanner(
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -112,20 +131,19 @@ fun CameraXScanner(
         )
     }
     var cameraError by remember { mutableStateOf<String?>(null) }
-    var surfaceRequest by remember { mutableStateOf<SurfaceRequest?>(null) }
-    var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var torchEnabled by remember { mutableStateOf(false) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
 
     val latestOnDetected by rememberUpdatedState(onMintDetected)
-    var lastAutoMint by remember { mutableStateOf<String?>(null) }
-    var lastAutoAtMs by remember { mutableLongStateOf(0L) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasCameraPermission = granted
-        if (!granted) {
-            cameraError = "Camera permission denied — use Demo Presets or Paste Mint below."
+        cameraError = if (granted) {
+            null
+        } else {
+            "Camera permission denied — use Paste Mint / URL or an instant preset below."
         }
     }
 
@@ -167,211 +185,124 @@ fun CameraXScanner(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("LensRug Optical Scanner", style = MaterialTheme.typography.titleSmall)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "LensRug Optical Scanner",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Text(
                         text = "Scan any token QR, Solana mint, or DEX screen — or test an instant preset.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = { onToggleExpanded(!isExpanded) }) {
+                TextButton(
+                    onClick = { onToggleExpanded(!isExpanded) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
                     Text(if (isExpanded) "Collapse" else "Open Scanner")
                 }
             }
 
             if (isExpanded) {
-                val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
-                val barcodeScanner = remember {
-                    BarcodeScanning.getClient(
-                        BarcodeScannerOptions.Builder()
-                            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                            .build(),
-                    )
-                }
-                val textRecognizer = remember {
-                    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                }
-                val frameCounter = remember { AtomicInteger(0) }
-
-                DisposableEffect(Unit) {
-                    onDispose {
-                        runCatching { barcodeScanner.close() }
-                        runCatching { textRecognizer.close() }
-                        analyzerExecutor.shutdown()
-                    }
-                }
-
                 if (hasCameraPermission && cameraError == null) {
-                    LaunchedEffect(lifecycleOwner, hasCameraPermission) {
-                        val mainExecutor = ContextCompat.getMainExecutor(context)
-                        try {
-                            val cameraProvider = ProcessCameraProvider.awaitInstance(context.applicationContext)
-                            val preview = Preview.Builder().build().apply {
-                                setSurfaceProvider { req -> surfaceRequest = req }
-                            }
-                            val imageAnalysis = ImageAnalysis.Builder()
-                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                .build()
-                                .apply {
-                                    setAnalyzer(analyzerExecutor) { imageProxy ->
-                                        analyzeCameraFrame(
-                                            imageProxy = imageProxy,
-                                            frameIndex = frameCounter.getAndIncrement(),
-                                            barcodeClient = barcodeScanner,
-                                            textClient = textRecognizer,
-                                        ) { mint ->
-                                            val now = System.currentTimeMillis()
-                                            if (mint != lastAutoMint || now - lastAutoAtMs > 3_500L) {
-                                                lastAutoMint = mint
-                                                lastAutoAtMs = now
-                                                mainExecutor.execute {
-                                                    latestOnDetected(mint, "Live CameraX Scan")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                            cameraProvider.unbindAll()
-                            boundCamera = cameraProvider.bindToLifecycle(
-                                lifecycleOwner,
-                                CameraSelector.DEFAULT_BACK_CAMERA,
-                                preview,
-                                imageAnalysis,
-                            )
-                            awaitCancellation()
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            boundCamera = null
-                            surfaceRequest = null
-                            cameraError = e.message ?: "Camera viewfinder unavailable on this device."
-                        } finally {
-                            boundCamera?.cameraControl?.enableTorch(false)
+                    LensRugLiveViewfinder(
+                        torchEnabled = torchEnabled,
+                        hasFlashUnit = hasFlashUnit,
+                        onTorchSupportChanged = { supported -> hasFlashUnit = supported },
+                        onToggleTorch = { torchEnabled = !torchEnabled },
+                        onMintDetected = { mint -> latestOnDetected(mint, "Live CameraX Scan") },
+                        onCameraError = { msg ->
                             torchEnabled = false
-                            boundCamera = null
-                            runCatching {
-                                ProcessCameraProvider.awaitInstance(context.applicationContext).unbindAll()
-                            }
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(276.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF101116)),
-                ) {
-                    val activeSurface = surfaceRequest
-                    if (hasCameraPermission && cameraError == null && activeSurface != null) {
-                        CameraXViewfinder(
-                            surfaceRequest = activeSurface,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = cameraError ?: "Camera permission needed for live viewfinder",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.85f),
-                            )
-                            if (!hasCameraPermission) {
-                                TextButton(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                                    Text("Allow Camera", color = Color(0xFFCBBEFF))
-                                }
-                            }
-                        }
-                    }
-
-                    // Crisp targeting reticle drawn directly on Compose Canvas
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val reticleSize = minOf(size.width, size.height) * 0.44f
-                        val left = (size.width - reticleSize) / 2f
-                        val top = (size.height - reticleSize) / 2f - 28f
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = 0.72f),
-                            topLeft = Offset(left, top),
-                            size = Size(reticleSize, reticleSize),
-                            cornerRadius = CornerRadius(24f, 24f),
-                            style = Stroke(width = 3f),
-                        )
-                    }
-
-                    // Floating quick-action overlay (Torch + Paste Mint + Demo Presets)
+                            hasFlashUnit = false
+                            cameraError = msg
+                        },
+                    )
+                } else {
                     Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.Black.copy(alpha = 0.76f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                val hasFlash = boundCamera?.cameraInfo?.hasFlashUnit() == true
-                                OutlinedButton(
-                                    onClick = {
-                                        val next = !torchEnabled
-                                        boundCamera?.cameraControl?.enableTorch(next)
-                                        torchEnabled = next
-                                    },
-                                    enabled = hasFlash,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(
-                                        text = if (torchEnabled) "Torch ON" else "Torch",
-                                        color = if (hasFlash) Color.White else Color.White.copy(alpha = 0.45f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
-
-                                Button(
-                                    onClick = onOpenPasteDialog,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.weight(1.25f),
-                                ) {
-                                    Text(
-                                        text = "Paste Mint / URL",
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
-                            }
-
-                            DemoPresetRow(
-                                activeMint = activeMint,
-                                onSelectPreset = { preset ->
-                                    latestOnDetected(preset.mint, "Demo Preset · ${preset.symbol}")
+                            Text(
+                                text = cameraError ?: "Camera permission is needed for live QR & mint OCR scanning.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    cameraError = null
+                                    if (hasCameraPermission) {
+                                        // Trigger recomposition to retry binding CameraX.
+                                        hasCameraPermission = true
+                                    } else {
+                                        permissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
                                 },
-                                darkSurface = true,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(if (hasCameraPermission) "Retry Camera" else "Allow Camera")
+                            }
+                        }
+                    }
+                }
+
+                // Clean action row BELOW the viewfinder — zero overlap with camera or reticle.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasCameraPermission && cameraError == null && hasFlashUnit) {
+                        OutlinedButton(
+                            onClick = { torchEnabled = !torchEnabled },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(0.75f)
+                                .heightIn(min = 44.dp),
+                        ) {
+                            Text(
+                                text = if (torchEnabled) "Torch ON" else "Torch",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
                             )
                         }
+                    }
+                    Button(
+                        onClick = onOpenPasteDialog,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .heightIn(min = 44.dp),
+                    ) {
+                        Text(
+                            text = "Paste Mint / URL",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
                 }
             } else {
@@ -382,25 +313,326 @@ fun CameraXScanner(
                 ) {
                     OutlinedButton(
                         onClick = onOpenPasteDialog,
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
                     ) {
-                        Text("Paste Mint / URL")
+                        Text("Paste Mint / URL", maxLines = 1)
                     }
                     Button(
                         onClick = { onToggleExpanded(true) },
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
                     ) {
-                        Text("Scan New Token")
+                        Text("Scan New Token", maxLines = 1)
                     }
                 }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Instant Forensic Presets",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium,
+                )
                 DemoPresetRow(
                     activeMint = activeMint,
                     onSelectPreset = { preset ->
                         latestOnDetected(preset.mint, "Demo Preset · ${preset.symbol}")
                     },
-                    darkSurface = false,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun LensRugLiveViewfinder(
+    torchEnabled: Boolean,
+    hasFlashUnit: Boolean,
+    onTorchSupportChanged: (Boolean) -> Unit,
+    onToggleTorch: () -> Unit,
+    onMintDetected: (String) -> Unit,
+    onCameraError: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnDetected by rememberUpdatedState(onMintDetected)
+    val latestOnCameraError by rememberUpdatedState(onCameraError)
+    val latestOnTorchSupportChanged by rememberUpdatedState(onTorchSupportChanged)
+
+    val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
+    val barcodeScanner = remember {
+        BarcodeScanning.getClient(
+            BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build(),
+        )
+    }
+    val textRecognizer = remember {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+    val frameCounter = remember { AtomicInteger(0) }
+    val disposed = remember { AtomicBoolean(false) }
+
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var lastAutoMint by remember { mutableStateOf<String?>(null) }
+    var lastAutoAtMs by remember { mutableLongStateOf(0L) }
+
+    // TextureView (COMPATIBLE) renders reliably inside verticalScroll + AnimatedContent + rounded clip.
+    val previewView = remember {
+        PreviewView(context).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+
+    LaunchedEffect(boundCamera, torchEnabled) {
+        val cam = boundCamera ?: return@LaunchedEffect
+        runCatching { cam.cameraControl.enableTorch(torchEnabled) }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        var boundProvider: ProcessCameraProvider? = null
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+
+        cameraProviderFuture.addListener(
+            {
+                if (disposed.get()) return@addListener
+                runCatching {
+                    val provider = cameraProviderFuture.get()
+                    boundProvider = provider
+                    val preview = Preview.Builder().build().apply {
+                        surfaceProvider = previewView.surfaceProvider
+                    }
+                    val imageAnalysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .apply {
+                            setAnalyzer(analyzerExecutor) { imageProxy ->
+                                if (disposed.get()) {
+                                    imageProxy.close()
+                                    return@setAnalyzer
+                                }
+                                analyzeCameraFrame(
+                                    imageProxy = imageProxy,
+                                    frameIndex = frameCounter.getAndIncrement(),
+                                    barcodeClient = barcodeScanner,
+                                    textClient = textRecognizer,
+                                ) { mint ->
+                                    val now = System.currentTimeMillis()
+                                    if (mint != lastAutoMint || now - lastAutoAtMs > 3_500L) {
+                                        lastAutoMint = mint
+                                        lastAutoAtMs = now
+                                        mainExecutor.execute {
+                                            if (!disposed.get()) {
+                                                latestOnDetected(mint)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                    provider.unbindAll()
+                    val camera = provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        imageAnalysis,
+                    )
+                    boundCamera = camera
+                    latestOnTorchSupportChanged(camera.cameraInfo.hasFlashUnit())
+                }.onFailure { err ->
+                    if (!disposed.get()) {
+                        latestOnCameraError(err.message ?: "Camera viewfinder unavailable on this device.")
+                    }
+                }
+            },
+            mainExecutor,
+        )
+
+        onDispose {
+            disposed.set(true)
+            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            runCatching { boundProvider?.unbindAll() }
+            boundCamera = null
+            runCatching { barcodeScanner.close() }
+            runCatching { textRecognizer.close() }
+            analyzerExecutor.shutdown()
+        }
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "lensRugScanBeam")
+    val beamProgress by infiniteTransition.animateFloat(
+        initialValue = 0.12f,
+        targetValue = 0.88f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "lensRugBeamY",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(228.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF0D0F16)),
+    ) {
+        AndroidView(
+            factory = { previewView },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Subtle vignette, corner-bracket reticle, and soft scan line centered cleanly in viewfinder
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val reticleSide = minOf(size.width, size.height) * 0.56f
+            val left = (size.width - reticleSide) / 2f
+            val top = (size.height - reticleSide) / 2f
+            val reticleRect = Rect(left, top, left + reticleSide, top + reticleSide)
+
+            val vignettePath = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(0f, 0f, size.width, size.height))
+                addRoundRect(
+                    RoundRect(
+                        rect = reticleRect,
+                        cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+                    ),
+                )
+            }
+            drawPath(vignettePath, color = Color(0x78090B12))
+
+            // Subtle outline around targeting window
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.16f),
+                topLeft = Offset(left, top),
+                size = Size(reticleSide, reticleSide),
+                cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+                style = Stroke(width = 1.dp.toPx()),
+            )
+
+            // Animated horizontal scan beam
+            val beamY = top + reticleSide * beamProgress
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        LensRugEmeraldAccent.copy(alpha = 0.85f),
+                        Color.Transparent,
+                    ),
+                    startX = left + 10.dp.toPx(),
+                    endX = left + reticleSide - 10.dp.toPx(),
+                ),
+                start = Offset(left + 10.dp.toPx(), beamY),
+                end = Offset(left + reticleSide - 10.dp.toPx(), beamY),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+
+            // Four corner brackets
+            val stroke = 3.dp.toPx()
+            val arm = 20.dp.toPx()
+            val brackets = listOf(
+                listOf(Offset(left, top + arm), Offset(left, top), Offset(left + arm, top)),
+                listOf(Offset(left + reticleSide - arm, top), Offset(left + reticleSide, top), Offset(left + reticleSide, top + arm)),
+                listOf(Offset(left, top + reticleSide - arm), Offset(left, top + reticleSide), Offset(left + arm, top + reticleSide)),
+                listOf(Offset(left + reticleSide - arm, top + reticleSide), Offset(left + reticleSide, top + reticleSide), Offset(left + reticleSide, top + reticleSide - arm)),
+            )
+            brackets.forEach { pts ->
+                val cornerPath = Path().apply {
+                    moveTo(pts[0].x, pts[0].y)
+                    lineTo(pts[1].x, pts[1].y)
+                    lineTo(pts[2].x, pts[2].y)
+                }
+                drawPath(
+                    path = cornerPath,
+                    color = LensRugReticleAccent,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+            }
+        }
+
+        // Top HUD: compact live badge + optional circular torch toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xB30A0D16),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            ) {
+                Text(
+                    text = "LIVE X-RAY · QR + OCR",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LensRugEmeraldAccent,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            if (hasFlashUnit) {
+                Surface(
+                    onClick = onToggleTorch,
+                    shape = CircleShape,
+                    color = if (torchEnabled) LensRugEmeraldAccent else Color(0xB30A0D16),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .semantics {
+                            contentDescription = if (torchEnabled) "Turn camera flashlight off" else "Turn camera flashlight on"
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        val iconTint = if (torchEnabled) Color(0xFF0A0D16) else Color.White
+                        Canvas(modifier = Modifier.size(18.dp)) {
+                            val bolt = Path().apply {
+                                moveTo(size.width * 0.56f, size.height * 0.08f)
+                                lineTo(size.width * 0.22f, size.height * 0.54f)
+                                lineTo(size.width * 0.50f, size.height * 0.54f)
+                                lineTo(size.width * 0.42f, size.height * 0.92f)
+                                lineTo(size.width * 0.78f, size.height * 0.44f)
+                                lineTo(size.width * 0.50f, size.height * 0.44f)
+                                close()
+                            }
+                            drawPath(bolt, color = iconTint)
+                        }
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.size(1.dp))
+            }
+        }
+
+        // Minimal bottom hint pill — stays clear of the centered reticle
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 10.dp),
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0xB30A0D16),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        ) {
+            Text(
+                text = "Align token QR or Solana mint inside frame",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.88f),
+            )
         }
     }
 }
@@ -410,11 +642,10 @@ fun CameraXScanner(
 private fun DemoPresetRow(
     activeMint: String?,
     onSelectPreset: (LensRugDemoPreset) -> Unit,
-    darkSurface: Boolean,
 ) {
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         MintExtractor.DEMO_PRESETS.forEach { preset ->
             val selected = activeMint == preset.mint
@@ -428,16 +659,12 @@ private fun DemoPresetRow(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     )
                 },
-                colors = if (darkSurface) {
-                    FilterChipDefaults.filterChipColors(
-                        containerColor = Color.White.copy(alpha = 0.12f),
-                        labelColor = Color.White,
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                } else {
-                    FilterChipDefaults.filterChipColors()
-                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
             )
         }
     }

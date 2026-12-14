@@ -67,6 +67,7 @@ import com.solvelt.app.ui.theme.semantic
 fun AuthOnboardingScreen(
     uiState: AccountUiState,
     connectedWalletPubkey: String?,
+    detectedWalletName: String? = null,
     onSelectAuthMode: (AuthEntryMode) -> Unit,
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
@@ -108,6 +109,7 @@ fun AuthOnboardingScreen(
             if (uiState.showAuthGate) {
                 AuthGateContent(
                     uiState = uiState,
+                    detectedWalletName = detectedWalletName,
                     onSelectAuthMode = onSelectAuthMode,
                     onEmailChange = onEmailChange,
                     onPasswordChange = onPasswordChange,
@@ -147,6 +149,7 @@ fun AuthOnboardingScreen(
 @Composable
 private fun AuthGateContent(
     uiState: AccountUiState,
+    detectedWalletName: String?,
     onSelectAuthMode: (AuthEntryMode) -> Unit,
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
@@ -219,7 +222,7 @@ private fun AuthGateContent(
         }
     }
 
-    // Primary Wallet Sign-In (SIWS via Seeker Connect)
+    // Primary Wallet Sign-In (SIWS via Seeker Connect / MWA — works with Seeker, Phantom, Solflare, Backpack)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -238,7 +241,11 @@ private fun AuthGateContent(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Sign in cryptographically with your Seeker or MWA wallet to sync your user & merchant profile.",
+                text = if (!detectedWalletName.isNullOrBlank()) {
+                    "Sign in cryptographically with $detectedWalletName (or any Seeker / MWA wallet) to sync your user & merchant profile."
+                } else {
+                    "Sign in cryptographically with your Seeker, Phantom, Solflare, or MWA wallet to sync your user & merchant profile."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -248,6 +255,13 @@ private fun AuthGateContent(
                 enabled = !uiState.isBusy,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (!detectedWalletName.isNullOrBlank() && detectedWalletName != "Seeker Wallet") {
+                Text(
+                    text = "✓ $detectedWalletName detected — tapping opens $detectedWalletName via Mobile Wallet Adapter.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
         }
     }
 

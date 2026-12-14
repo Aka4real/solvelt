@@ -59,6 +59,7 @@ fun SettingsScreen(
     uiState: AccountUiState,
     cluster: ClusterConfig,
     connectedWalletPubkey: String?,
+    detectedWalletName: String? = null,
     onSelectCluster: (ClusterConfig) -> Unit,
     onOpenAuth: (AuthEntryMode) -> Unit,
     onSignInWallet: () -> Unit,
@@ -238,6 +239,13 @@ fun SettingsScreen(
                         enabled = !uiState.isBusy,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (!detectedWalletName.isNullOrBlank() && detectedWalletName != "Seeker Wallet") {
+                        Text(
+                            text = "✓ $detectedWalletName detected — tapping opens $detectedWalletName via Mobile Wallet Adapter.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

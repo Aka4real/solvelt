@@ -12,7 +12,6 @@ import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solanamobile.seekerconnect.SeekerSignInPayload
 import com.solanamobile.seekerconnect.SeekerSignInResult
 import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
-import com.solanamobile.seekerconnect.compose.SeekerConnectDialogState
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.cluster.PROXY_BASE_URL
 import kotlin.coroutines.cancellation.CancellationException
@@ -58,12 +57,19 @@ class SolVeltWalletManager(
     private val application: Application,
     private val scope: CoroutineScope,
 ) {
-    val dialogs = SeekerConnectDialogState()
-
+    private val link = SolVeltMwaSeekerLink(application)
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _cluster = MutableStateFlow(loadCluster())
     val cluster: StateFlow<ClusterConfig> = _cluster.asStateFlow()
+
+    private val _installedWalletInfo = MutableStateFlow(link.inspectInstalledWallets())
+    val installedWalletInfo: StateFlow<InstalledWalletInfo> = _installedWalletInfo.asStateFlow()
+
+    val dialogs = SolVeltWalletDialogState(
+        currentWalletInfo = { _installedWalletInfo.value },
+        currentCluster = { _cluster.value },
+    )
 
     private val _state = MutableStateFlow<WalletUiState>(WalletUiState.Disconnected)
     val state: StateFlow<WalletUiState> = _state.asStateFlow()
@@ -84,10 +90,18 @@ class SolVeltWalletManager(
         }
     }
 
+    /** Re-queries installed MWA wallets (e.g. if user installed Phantom while app was backgrounded). */
+    fun refreshInstalledWallets(): InstalledWalletInfo {
+        val info = link.inspectInstalledWallets()
+        _installedWalletInfo.value = info
+        return info
+    }
+
     /** Authorizes with the wallet (or reuses the cached session). Launch from the activity's lifecycleScope. */
     suspend fun connect(activity: ComponentActivity): Result<Unit> {
         if (!gate.tryLock()) return Result.failure(WalletBusyException())
         try {
+            refreshInstalledWallets()
             _state.value = WalletUiState.Connecting
             return try {
                 client.connect(activity)
@@ -109,9 +123,15 @@ class SolVeltWalletManager(
         }
     }
 
+    /** Switches to [target] cluster and immediately launches wallet authorization. */
+    suspend fun switchClusterAndConnect(activity: ComponentActivity, target: ClusterConfig): Result<Unit> {
+        selectCluster(target)
+        return connect(activity)
+    }
+
     /**
      * Authorizes and executes Sign-In-With-Solana (SIWS) in a single wallet session.
-     * Falls back automatically inside SeekerConnect to `signMessagesDetached` if wallet lacks native SIWS.
+     * Falls back automatically inside SolVeltMwaSeekerWallet to `signMessagesDetached` if wallet lacks native SIWS.
      */
     suspend fun signIn(
         activity: ComponentActivity,
@@ -119,6 +139,7 @@ class SolVeltWalletManager(
     ): Result<SeekerSignInResult> {
         if (!gate.tryLock()) return Result.failure(WalletBusyException())
         try {
+            refreshInstalledWallets()
             _state.value = WalletUiState.Connecting
             return try {
                 val result = client.signIn(activity, payload)
@@ -181,6 +202,7 @@ class SolVeltWalletManager(
             val pubkey = currentPubkey()
                 ?: return@withLock Result.failure(IllegalStateException("Wallet is not connected"))
 
+            refreshInstalledWallets()
             _state.value = WalletUiState.Signing(pubkey)
             try {
                 val signed = client.signTransactions(activity, listOf(unsignedTxBytes)).single()
@@ -210,7 +232,7 @@ class SolVeltWalletManager(
             identity = DappIdentity(APP_NAME, APP_URI, APP_ICON),
             chain = cluster.seekerChain,
         ),
-        SolVeltMwaSeekerLink(application),
+        link,
         SharedPreferencesAuthorizationCache(application, "solvelt_auth_${cluster.name}"),
         dialogs,
     )
@@ -259,9 +281,9 @@ class SolVeltWalletManager(
     }
 
     private fun handleFailure(e: SeekerConnectException, op: String) {
-        val code = e.code.name
-        Log.w(TAG, "$op failed: code=${e.code}, msg=${e.message}", e.cause)
-        if (code == "CANCELLED") {
+        val code = e.code
+        Log.w(TAG, "$op failed: code=$code, msg=${e.message}", e.cause)
+        if (code == SeekerConnectException.Code.CANCELLED) {
             // The user closed the overlay. Normal outcome, not an error.
             restoreConnected()
             return
@@ -270,15 +292,16 @@ class SolVeltWalletManager(
         _state.value = WalletUiState.Error(describe(code), currentPubkey())
     }
 
-    private fun describe(code: String) = when (code) {
-        "NO_WALLET_FOUND" -> "No Solana wallet found on this device."
-        "AUTHORIZATION_DECLINED" -> "Wallet authorization was declined."
-        "REQUEST_DECLINED" -> "The wallet declined the request."
-        "ASSOCIATION_FAILED" ->
-            "Could not reach the wallet. Make sure your wallet is unlocked — " +
-                "if it was already open in the background, swipe it closed from recent apps and tap Connect again."
-        "SESSION_CLOSED" -> "The wallet session closed before the request completed. Nothing was broadcast."
-        else -> "Wallet error ($code)."
+    private fun describe(code: SeekerConnectException.Code): String {
+        val info = _installedWalletInfo.value
+        val walletLabel = info.primaryWalletName ?: "your Solana wallet"
+        val (_, body) = walletErrorCopy(
+            code = code,
+            walletLabel = walletLabel,
+            isPhantom = info.isPhantomPrimary,
+            cluster = _cluster.value,
+        )
+        return body
     }
 
     private fun loadCluster(): ClusterConfig =
@@ -293,6 +316,6 @@ class SolVeltWalletManager(
         const val APP_NAME = "SolVelt"
         val APP_URI: String
             get() = PROXY_BASE_URL
-        const val APP_ICON = "icon.png"
+        const val APP_ICON = "/icon.png"
     }
 }
