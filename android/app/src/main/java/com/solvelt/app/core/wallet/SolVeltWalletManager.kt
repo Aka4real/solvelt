@@ -86,7 +86,14 @@ class SolVeltWalletManager(
     suspend fun connect(activity: ComponentActivity): Result<Unit> = gate.withLock {
         _state.value = WalletUiState.Connecting
         try {
-            client.connect(activity)
+            try {
+                client.connect(activity)
+            } catch (first: SeekerConnectException) {
+                // The local MWA socket handshake can fail transiently (wallet cold start); retry once.
+                if (first.code.name != "ASSOCIATION_FAILED") throw first
+                Log.w(TAG, "connect association failed, retrying once")
+                client.connect(activity)
+            }
             restoreConnected()
             Result.success(Unit)
         } catch (e: CancellationException) {
