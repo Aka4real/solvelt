@@ -101,6 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val shouldShowLaunchOverlay: StateFlow<Boolean> = _shouldShowLaunchOverlay.asStateFlow()
 
     override fun onCleared() {
+        tapSettle.shutdown()
         api.close()
         super.onCleared()
     }
@@ -214,6 +215,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun retryTapSettleVerify() = tapSettle.retryVerify(cluster.value)
     fun resetTapSettleInvoice() = tapSettle.resetInvoice()
     fun dismissTapSettleError() = tapSettle.dismissError()
+    fun toggleTapSettleSoundbox() = tapSettle.toggleSoundbox()
+    fun testTapSettleSoundbox() = tapSettle.testSoundbox()
+    fun selectPosInputMode(mode: com.solvelt.app.feature.tapsettle.PosInputMode) =
+        tapSettle.selectPosInputMode(mode)
+    fun incrementCartItem(itemId: String) = tapSettle.incrementCartItem(itemId)
+    fun decrementCartItem(itemId: String) = tapSettle.decrementCartItem(itemId)
+    fun clearCart() = tapSettle.clearCart()
+    fun addCatalogItem(name: String, priceFiat: Double) = tapSettle.addCatalogItem(name, priceFiat)
+    fun updateCatalogItem(id: String, name: String, priceFiat: Double) =
+        tapSettle.updateCatalogItem(id, name, priceFiat)
+    fun deleteCatalogItem(id: String) = tapSettle.deleteCatalogItem(id)
+    fun resetCatalogDefaults() = tapSettle.resetCatalogDefaults()
+    fun openTreasurySweep() = tapSettle.openTreasurySweep(cluster.value, connectedPubkey())
+    fun dismissTreasurySweep() = tapSettle.dismissTreasurySweep()
+    fun selectSweepAsset(mint: String) = tapSettle.selectSweepAsset(mint, cluster.value, connectedPubkey())
+    fun selectSweepPercent(percent: Int) = tapSettle.selectSweepPercent(percent, cluster.value, connectedPubkey())
+    fun updateSweepAmountUsdc(raw: String) = tapSettle.updateSweepAmountUsdc(raw)
+    fun refreshTreasurySweepQuote() = tapSettle.requestTreasurySweepQuote(cluster.value, connectedPubkey())
+    fun executeMainnetTreasurySweep(host: ComponentActivity) =
+        tapSettle.executeMainnetTreasurySweep(host, cluster.value, connectedPubkey())
+    fun executeDevnetVaultSweep(host: ComponentActivity) =
+        tapSettle.executeDevnetVaultSweep(host, cluster.value, connectedPubkey())
+    fun switchClusterToMainnetFromSweep() {
+        selectCluster(ClusterConfig.MAINNET)
+        tapSettle.requestTreasurySweepQuote(ClusterConfig.MAINNET, connectedPubkey())
+    }
 
     // LensRug & Android Share Sheet
     fun toggleLensRugScanner(expanded: Boolean) = lensRug.setScannerExpanded(expanded)
@@ -252,13 +279,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun handleSolVeltDeepLink(uri: Uri) {
         account.bypassAuthGateForDeepLink()
         val raw = uri.toString()
-        val rebalanceMint = PulseFormatter.parseRebalanceMint(raw)
-        if (rebalanceMint != null) {
-            _selectedTab.value = SolVeltTab.LensRug
-            lensRug.inspectMint(rebalanceMint, sourceLabel = "Pulse Widget · Rebalance")
-        } else if (PulseFormatter.isPulseHomeUri(raw)) {
-            _selectedTab.value = SolVeltTab.Pulse
-            pulse.refresh()
+        when (val target = com.solvelt.app.core.system.SolVeltDeepLinkRouter.parse(raw)) {
+            com.solvelt.app.core.system.SolVeltDeepLinkTarget.PosTerminal -> {
+                _selectedTab.value = SolVeltTab.TapSettle
+                tapSettle.selectMode(
+                    com.solvelt.app.feature.tapsettle.TapSettleMode.MERCHANT,
+                    cluster.value,
+                    connectedPubkey(),
+                )
+                tapSettle.setQrScannerVisible(false)
+            }
+            com.solvelt.app.core.system.SolVeltDeepLinkTarget.ScanToPay -> {
+                _selectedTab.value = SolVeltTab.TapSettle
+                tapSettle.selectMode(
+                    com.solvelt.app.feature.tapsettle.TapSettleMode.BUYER,
+                    cluster.value,
+                    connectedPubkey(),
+                )
+                tapSettle.setQrScannerVisible(true)
+            }
+            com.solvelt.app.core.system.SolVeltDeepLinkTarget.LensRugScanner -> {
+                _selectedTab.value = SolVeltTab.LensRug
+                lensRug.setScannerExpanded(true)
+            }
+            com.solvelt.app.core.system.SolVeltDeepLinkTarget.PulseHub -> {
+                _selectedTab.value = SolVeltTab.Pulse
+                pulse.refresh()
+            }
+            is com.solvelt.app.core.system.SolVeltDeepLinkTarget.RebalanceMint -> {
+                _selectedTab.value = SolVeltTab.LensRug
+                lensRug.inspectMint(target.mint, sourceLabel = "Pulse Widget · Rebalance")
+            }
+            null -> {
+                val rebalanceMint = PulseFormatter.parseRebalanceMint(raw)
+                if (rebalanceMint != null) {
+                    _selectedTab.value = SolVeltTab.LensRug
+                    lensRug.inspectMint(rebalanceMint, sourceLabel = "Pulse Widget · Rebalance")
+                } else if (PulseFormatter.isPulseHomeUri(raw)) {
+                    _selectedTab.value = SolVeltTab.Pulse
+                    pulse.refresh()
+                }
+            }
         }
     }
 

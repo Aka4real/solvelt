@@ -5,6 +5,7 @@ import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.network.FiatRatesData
 import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.network.PosQuoteResponseDto
+import com.solvelt.app.core.network.QuickBuyQuoteResponseDto
 import com.solvelt.app.core.network.VerifyReceiptResponseDto
 import com.solvelt.app.feature.account.MerchantProfile
 import kotlinx.serialization.Serializable
@@ -12,6 +13,11 @@ import kotlinx.serialization.Serializable
 enum class TapSettleMode(val label: String) {
     MERCHANT("Merchant POS"),
     BUYER("Buyer Tap"),
+}
+
+enum class PosInputMode(val label: String) {
+    KEYPAD("Keypad"),
+    CATALOG("Menu"),
 }
 
 /** Strict on-chain settlement lifecycle. Never skip directly to PAID without delta verification. */
@@ -54,6 +60,34 @@ data class MerchantInvoiceSnapshot(
 data class LensRugTokenShortcut(
     val mint: String,
     val symbol: String,
+)
+
+data class TreasurySweepAsset(
+    val mint: String,
+    val symbol: String,
+    val name: String,
+    val issuerName: String = "",
+    val isRwa: Boolean = true,
+    val decimals: Int = 6,
+    val priceUsd: Double? = null,
+    val priceChange24hPct: Double? = null,
+)
+
+data class TreasurySweepUiState(
+    val visible: Boolean = false,
+    val loadingAssets: Boolean = false,
+    val assets: List<TreasurySweepAsset> = emptyList(),
+    val selectedMint: String = "",
+    val selectedPercent: Int = 30,
+    val amountUsdcInput: String = "",
+    val quote: QuickBuyQuoteResponseDto? = null,
+    val isBusy: Boolean = false,
+    val busyLabel: String? = null,
+    val signature: String? = null,
+    val explorerUrl: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val vaultRecipientDisplay: String = "",
 )
 
 /** Distinct 32-byte Base58 Solana address used for single-device Devnet "Simulate Tap" demos. */
@@ -129,6 +163,11 @@ data class TapSettleUiState(
     val tipPercent: Int = 0,
     val splitCount: Int = 1,
     val itemNote: String = "",
+    val soundboxEnabled: Boolean = true,
+    val posInputMode: PosInputMode = PosInputMode.KEYPAD,
+    val catalogItems: List<PosCatalogItem> = emptyList(),
+    val cartQuantities: Map<String, Int> = emptyMap(),
+    val treasurySweep: TreasurySweepUiState = TreasurySweepUiState(),
     val receiptHistory: List<VerifiedReceiptRecord> = emptyList(),
     val todayVerifiedCount: Int = 0,
     val todayVerifiedUsdcTotal: Double = 0.0,

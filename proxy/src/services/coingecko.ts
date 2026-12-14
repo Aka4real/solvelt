@@ -988,9 +988,25 @@ export async function fetchCatalystInsight(
 }
 
 
+export interface OhlcvCandle {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
 export interface PoolSparklinePoint {
   timestampSec: number;
   priceUsd: number;
+}
+
+export interface PoolOhlcvSeries {
+  poolAddress: string;
+  priceChangePct: number | null;
+  candles: OhlcvCandle[];
+  prices: number[];
 }
 
 export interface PoolSparkline24h {
@@ -1008,20 +1024,24 @@ interface RawOhlcvResponse {
   };
 }
 
-export async function fetchPoolOhlcvSparkline24h(
+export async function fetchPoolOhlcvSeries(
   env: Env,
   poolAddress: string,
   tokenMint: string,
-): Promise<PoolSparkline24h | null> {
+  aggregateHours: number,
+  limit: number,
+): Promise<PoolOhlcvSeries | null> {
   const trimmedPool = poolAddress.trim();
   const trimmedMint = tokenMint.trim();
   if (!trimmedPool || !trimmedMint) {
     return null;
   }
 
+  const safeAggregate = Math.max(1, Math.min(24, Math.floor(aggregateHours)));
+  const safeLimit = Math.max(2, Math.min(100, Math.floor(limit)));
   const path =
     `/onchain/networks/solana/pools/${encodeURIComponent(trimmedPool)}/ohlcv/hour` +
-    `?aggregate=1&limit=24&currency=usd&token=${encodeURIComponent(trimmedMint)}&include_empty_intervals=true`;
+    `?aggregate=${safeAggregate}&limit=${safeLimit}&currency=usd&token=${encodeURIComponent(trimmedMint)}&include_empty_intervals=true`;
 
   try {
     const raw = await fetchCgJson<RawOhlcvResponse>(env, path);
@@ -1030,7 +1050,7 @@ export async function fetchPoolOhlcvSparkline24h(
       return null;
     }
 
-    const byTimestamp = new Map<number, PoolSparklinePoint>();
+    const byTimestamp = new Map<number, OhlcvCandle>();
     for (const row of rows) {
       if (!Array.isArray(row) || row.length < 5) continue;
       const timestampSec = Number(row[0]);
@@ -1043,36 +1063,92 @@ export async function fetchPoolOhlcvSparkline24h(
       ) {
         continue;
       }
-      byTimestamp.set(timestampSec, {
-        timestampSec,
-        priceUsd: closePrice,
+      const rawOpen = Number(row[1]);
+      const rawHigh = Number(row[2]);
+      const rawLow = Number(row[3]);
+      const rawVol = row.length > 5 ? Number(row[5]) : 0;
+
+      const o = Number.isFinite(rawOpen) && rawOpen > 0 ? rawOpen : closePrice;
+      const h = Math.max(o, closePrice, Number.isFinite(rawHigh) && rawHigh > 0 ? rawHigh : closePrice);
+      const l = Math.min(o, closePrice, Number.isFinite(rawLow) && rawLow > 0 ? rawLow : closePrice);
+      const v = Number.isFinite(rawVol) && rawVol >= 0 ? rawVol : 0;
+
+      byTimestamp.set(Math.floor(timestampSec), {
+        t: Math.floor(timestampSec),
+        o,
+        h,
+        l,
+        c: closePrice,
+        v,
       });
     }
 
-    const points = Array.from(byTimestamp.values()).sort(
-      (a, b) => a.timestampSec - b.timestampSec,
-    );
-    if (points.length === 0) {
+    const candles = Array.from(byTimestamp.values()).sort((a, b) => a.t - b.t);
+    if (candles.length === 0) {
       return null;
     }
 
-    const first = points[0].priceUsd;
-    const last = points[points.length - 1].priceUsd;
-    const priceChange24hPct =
-      points.length >= 2 && first > 0 ? ((last - first) / first) * 100 : null;
+    const first = candles[0].c;
+    const last = candles[candles.length - 1].c;
+    const pct = candles.length >= 2 && first > 0 ? ((last - first) / first) * 100 : null;
 
     return {
       poolAddress: trimmedPool,
-      priceChange24hPct:
-        priceChange24hPct !== null && Number.isFinite(priceChange24hPct)
-          ? Number(priceChange24hPct.toFixed(2))
-          : null,
-      points,
-      prices: points.map((p) => p.priceUsd),
+      priceChangePct: pct !== null && Number.isFinite(pct) ? Number(pct.toFixed(2)) : null,
+      candles,
+      prices: candles.map((candle) => candle.c),
     };
   } catch {
     return null;
   }
+}
+
+export async function fetchPoolOhlcvSparkline24h(
+  env: Env,
+  poolAddress: string,
+  tokenMint: string,
+): Promise<PoolSparkline24h | null> {
+  const series = await fetchPoolOhlcvSeries(env, poolAddress, tokenMint, 1, 24);
+  if (!series) return null;
+  return {
+    poolAddress: series.poolAddress,
+    priceChange24hPct: series.priceChangePct,
+    points: series.candles.map((c) => ({ timestampSec: c.t, priceUsd: c.c })),
+    prices: series.prices,
+  };
+}
+
+export function extractAnomalousTradeTimestamps(
+  trades: OnchainTokenTradesResponse | null,
+): number[] {
+  const rows = trades?.data ?? [];
+  const timestamps = new Set<number>();
+  for (const row of rows) {
+    if (row.attributes?.is_anomalous !== true) continue;
+    const rawTs = row.attributes?.block_timestamp;
+    if (!rawTs) continue;
+    let sec: number | null = null;
+    if (typeof rawTs === "number" && Number.isFinite(rawTs) && rawTs > 0) {
+      sec = rawTs > 1_000_000_000_000 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+    } else if (typeof rawTs === "string") {
+      const trimmed = rawTs.trim();
+      if (/^\d+$/.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          sec = parsed > 1_000_000_000_000 ? Math.floor(parsed / 1000) : Math.floor(parsed);
+        }
+      } else {
+        const ms = Date.parse(trimmed);
+        if (Number.isFinite(ms) && ms > 0) {
+          sec = Math.floor(ms / 1000);
+        }
+      }
+    }
+    if (sec !== null && sec > 0) {
+      timestamps.add(sec);
+    }
+  }
+  return Array.from(timestamps).sort((a, b) => a - b);
 }
 
 export interface SolanaRwaMarketItem {

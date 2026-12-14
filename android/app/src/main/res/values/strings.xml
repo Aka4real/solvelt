@@ -4,4 +4,14 @@
     <string name="hce_aid_group_description">SolVelt TapSettle Type 4 NDEF Tag</string>
     <string name="pulse_widget_label">SolVelt Pulse</string>
     <string name="pulse_widget_description">Live Solana portfolio balance, PnL, and top crypto &amp; RWA movers.</string>
+    <string name="tile_pos_label">SolVelt POS</string>
+    <string name="tile_xray_label">SolVelt X-Ray</string>
+    <string name="shortcut_pos_short">Charge POS</string>
+    <string name="shortcut_pos_long">Open TapSettle POS Terminal</string>
+    <string name="shortcut_scan_short">Scan &amp; Pay</string>
+    <string name="shortcut_scan_long">Scan Solana Pay QR to Pay</string>
+    <string name="shortcut_xray_short">Token X-Ray</string>
+    <string name="shortcut_xray_long">Scan Token Mint with LensRug</string>
+    <string name="shortcut_pulse_short">Pulse Hub</string>
+    <string name="shortcut_pulse_long">Check Portfolio Pulse &amp; Movers</string>
 </resources>

@@ -3,6 +3,7 @@ package com.solvelt.app.feature.tapsettle
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -14,9 +15,12 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +39,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,9 +70,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,9 +124,35 @@ internal fun MerchantModeContent(
     onResetInvoice: () -> Unit,
     onClearReceiptHistory: () -> Unit,
     onOpenMerchantSettings: () -> Unit,
+    onToggleSoundbox: () -> Unit = {},
+    onTestSoundbox: () -> Unit = {},
+    onSelectPosInputMode: (PosInputMode) -> Unit = {},
+    onIncrementCartItem: (String) -> Unit = {},
+    onDecrementCartItem: (String) -> Unit = {},
+    onClearCart: () -> Unit = {},
+    onAddCatalogItem: (name: String, priceFiat: Double) -> Unit = { _, _ -> },
+    onUpdateCatalogItem: (id: String, name: String, priceFiat: Double) -> Unit = { _, _, _ -> },
+    onDeleteCatalogItem: (String) -> Unit = {},
+    onResetCatalogDefaults: () -> Unit = {},
+    onOpenTreasurySweep: () -> Unit = {},
+    onDismissTreasurySweep: () -> Unit = {},
+    onSelectSweepAsset: (String) -> Unit = {},
+    onSelectSweepPercent: (Int) -> Unit = {},
+    onSweepAmountChange: (String) -> Unit = {},
+    onRefreshSweepQuote: () -> Unit = {},
+    onExecuteMainnetSweep: () -> Unit = {},
+    onExecuteDevnetVaultSweep: () -> Unit = {},
+    onSwitchToMainnet: () -> Unit = {},
 ) {
     var showCurrencyPicker by remember { mutableStateOf(false) }
     var showReceiptsSheet by remember { mutableStateOf(false) }
+
+    val connectedPubkey = when (wallet) {
+        is WalletUiState.Connected -> wallet.pubkey
+        is WalletUiState.Signing -> wallet.pubkey
+        is WalletUiState.Error -> wallet.pubkey
+        WalletUiState.Connecting, WalletUiState.Disconnected -> null
+    }
 
     if (showCurrencyPicker) {
         CurrencyPickerSheet(
@@ -135,11 +170,33 @@ internal fun MerchantModeContent(
             records = uiState.receiptHistory,
             todayCount = uiState.todayVerifiedCount,
             todayUsdcTotal = uiState.todayVerifiedUsdcTotal,
+            onOpenTreasurySweep = {
+                showReceiptsSheet = false
+                onOpenTreasurySweep()
+            },
             onClearAll = {
                 onClearReceiptHistory()
                 showReceiptsSheet = false
             },
             onDismiss = { showReceiptsSheet = false },
+        )
+    }
+
+    if (uiState.treasurySweep.visible) {
+        TreasurySweepSheet(
+            sweepState = uiState.treasurySweep,
+            cluster = cluster,
+            connectedPubkey = connectedPubkey,
+            todayVerifiedCount = uiState.todayVerifiedCount,
+            todayVerifiedUsdcTotal = uiState.todayVerifiedUsdcTotal,
+            onSelectPercent = onSelectSweepPercent,
+            onAmountUsdcChange = onSweepAmountChange,
+            onSelectAsset = onSelectSweepAsset,
+            onRefreshQuote = onRefreshSweepQuote,
+            onExecuteMainnetSweep = onExecuteMainnetSweep,
+            onExecuteDevnetVaultSweep = onExecuteDevnetVaultSweep,
+            onSwitchToMainnet = onSwitchToMainnet,
+            onDismiss = onDismissTreasurySweep,
         )
     }
 
@@ -153,7 +210,7 @@ internal fun MerchantModeContent(
                 MerchantPosTerminal(
                     uiState = uiState,
                     cluster = cluster,
-                    wallet = wallet,
+                    connectedPubkey = connectedPubkey,
                     onOpenCurrencyPicker = { showCurrencyPicker = true },
                     onRefreshRates = onRefreshRates,
                     onKeypadPress = onKeypadPress,
@@ -165,12 +222,24 @@ internal fun MerchantModeContent(
                     onItemNoteChange = onItemNoteChange,
                     onCreateInvoice = onCreateInvoice,
                     onOpenMerchantSettings = onOpenMerchantSettings,
+                    onToggleSoundbox = onToggleSoundbox,
+                    onTestSoundbox = onTestSoundbox,
+                    onSelectPosInputMode = onSelectPosInputMode,
+                    onIncrementCartItem = onIncrementCartItem,
+                    onDecrementCartItem = onDecrementCartItem,
+                    onClearCart = onClearCart,
+                    onAddCatalogItem = onAddCatalogItem,
+                    onUpdateCatalogItem = onUpdateCatalogItem,
+                    onDeleteCatalogItem = onDeleteCatalogItem,
+                    onResetCatalogDefaults = onResetCatalogDefaults,
                 )
             }
             invoice.stage == PaymentStage.CREATED || invoice.stage == PaymentStage.QUOTED -> {
                 MerchantActiveInvoiceView(
                     invoice = invoice,
                     uiState = uiState,
+                    onToggleSoundbox = onToggleSoundbox,
+                    onTestSoundbox = onTestSoundbox,
                     onSimulateTapCheckout = onSimulateTapCheckout,
                     onExternalSigChange = onExternalSigChange,
                     onVerifyExternalSig = onVerifyExternalSig,
@@ -187,14 +256,13 @@ internal fun MerchantModeContent(
             }
         }
 
-        if (uiState.receiptHistory.isNotEmpty() || uiState.todayVerifiedCount > 0) {
-            DailyRegisterStrip(
-                todayCount = uiState.todayVerifiedCount,
-                todayUsdcTotal = uiState.todayVerifiedUsdcTotal,
-                historyCount = uiState.receiptHistory.size,
-                onOpenLedger = { showReceiptsSheet = true },
-            )
-        }
+        DailyRegisterStrip(
+            todayCount = uiState.todayVerifiedCount,
+            todayUsdcTotal = uiState.todayVerifiedUsdcTotal,
+            historyCount = uiState.receiptHistory.size,
+            onOpenTreasurySweep = onOpenTreasurySweep,
+            onOpenLedger = { showReceiptsSheet = true },
+        )
     }
 }
 
@@ -203,7 +271,7 @@ internal fun MerchantModeContent(
 private fun MerchantPosTerminal(
     uiState: TapSettleUiState,
     cluster: ClusterConfig,
-    wallet: WalletUiState,
+    connectedPubkey: String?,
     onOpenCurrencyPicker: () -> Unit,
     onRefreshRates: () -> Unit,
     onKeypadPress: (String) -> Unit,
@@ -215,17 +283,21 @@ private fun MerchantPosTerminal(
     onItemNoteChange: (String) -> Unit,
     onCreateInvoice: () -> Unit,
     onOpenMerchantSettings: () -> Unit,
+    onToggleSoundbox: () -> Unit,
+    onTestSoundbox: () -> Unit,
+    onSelectPosInputMode: (PosInputMode) -> Unit,
+    onIncrementCartItem: (String) -> Unit,
+    onDecrementCartItem: (String) -> Unit,
+    onClearCart: () -> Unit,
+    onAddCatalogItem: (name: String, priceFiat: Double) -> Unit,
+    onUpdateCatalogItem: (id: String, name: String, priceFiat: Double) -> Unit,
+    onDeleteCatalogItem: (String) -> Unit,
+    onResetCatalogDefaults: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val sem = MaterialTheme.semantic
     var activeTray by remember { mutableStateOf<PosModifierTray?>(null) }
 
-    val connectedPubkey = when (wallet) {
-        is WalletUiState.Connected -> wallet.pubkey
-        is WalletUiState.Signing -> wallet.pubkey
-        is WalletUiState.Error -> wallet.pubkey
-        WalletUiState.Connecting, WalletUiState.Disconnected -> null
-    }
     val registeredProfile = uiState.merchantProfile.takeIf { it.hasBusinessDetails }
     val activeTaxBps = registeredProfile?.taxRateBps ?: 0
     val taxLabel = registeredProfile?.taxLabel?.trim()?.ifBlank { "VAT" } ?: "VAT"
@@ -269,12 +341,24 @@ private fun MerchantPosTerminal(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Store identity header bar
-        MerchantProfileBannerRow(
-            profile = uiState.merchantProfile,
-            recipientSummary = recipientSummary,
-            onOpenMerchantSettings = onOpenMerchantSettings,
-        )
+        // Store identity header bar + Soundbox audio toggle pill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MerchantProfileBannerRow(
+                profile = uiState.merchantProfile,
+                recipientSummary = recipientSummary,
+                onOpenMerchantSettings = onOpenMerchantSettings,
+                modifier = Modifier.weight(1f),
+            )
+            SoundboxPillButton(
+                enabled = uiState.soundboxEnabled,
+                onToggle = onToggleSoundbox,
+                onTest = onTestSoundbox,
+            )
+        }
 
         // Hero Amount Display Stage
         Surface(
@@ -542,11 +626,43 @@ private fun MerchantPosTerminal(
             }
         }
 
-        // Sculpted 56dp Expressive POS Keypad
-        PosNumericKeypad(
+        // Keypad | Menu Mode Switcher
+        PosInputModeToggle(
+            activeMode = uiState.posInputMode,
             enabled = !uiState.isBusy,
-            onKeyPress = onKeypadPress,
+            onSelectMode = onSelectPosInputMode,
         )
+
+        // Sculpted 56dp POS Keypad OR Square-Style 2-Column Quick-Tap Menu Catalog
+        AnimatedContent(
+            targetState = uiState.posInputMode,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "posInputModeSwitch",
+        ) { inputMode ->
+            when (inputMode) {
+                PosInputMode.KEYPAD -> {
+                    PosNumericKeypad(
+                        enabled = !uiState.isBusy,
+                        onKeyPress = onKeypadPress,
+                    )
+                }
+                PosInputMode.CATALOG -> {
+                    PosMenuCatalogGrid(
+                        items = uiState.catalogItems,
+                        quantities = uiState.cartQuantities,
+                        currency = uiState.currency,
+                        enabled = !uiState.isBusy,
+                        onIncrement = onIncrementCartItem,
+                        onDecrement = onDecrementCartItem,
+                        onClearCart = onClearCart,
+                        onAddItem = onAddCatalogItem,
+                        onUpdateItem = onUpdateCatalogItem,
+                        onDeleteItem = onDeleteCatalogItem,
+                        onResetDefaults = onResetCatalogDefaults,
+                    )
+                }
+            }
+        }
 
         // Primary Expressive Charge CTA
         Button(
@@ -584,15 +700,412 @@ private fun MerchantPosTerminal(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SoundboxPillButton(
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    onTest: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val sem = MaterialTheme.semantic
+    val haptic = LocalHapticFeedback.current
+    val bg = if (enabled) sem.successContainer else cs.surfaceContainerHigh
+    val fg = if (enabled) sem.onSuccessContainer else cs.onSurfaceVariant
+
+    Surface(
+        modifier = Modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .combinedClickable(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle()
+                },
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onTest()
+                },
+            ),
+        shape = RoundedCornerShape(18.dp),
+        color = bg,
+        border = BorderStroke(1.dp, if (enabled) sem.success.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.6f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SpeakerGlyph(muted = !enabled, tint = fg, modifier = Modifier.size(16.dp))
+            Column {
+                Text(
+                    text = if (enabled) "Soundbox ON" else "Muted",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = fg,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "Hold: Test",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fg.copy(alpha = 0.72f),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PosInputModeToggle(
+    activeMode: PosInputMode,
+    enabled: Boolean,
+    onSelectMode: (PosInputMode) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PosInputMode.entries.forEach { mode ->
+            val selected = mode == activeMode
+            Surface(
+                onClick = { onSelectMode(mode) },
+                enabled = enabled,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 42.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = if (selected) cs.primaryContainer else cs.surfaceContainerLow,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.6f),
+                ),
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Text(
+                        text = if (mode == PosInputMode.KEYPAD) "Number Keypad" else "Quick-Tap Menu",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PosMenuCatalogGrid(
+    items: List<PosCatalogItem>,
+    quantities: Map<String, Int>,
+    currency: FiatCurrency,
+    enabled: Boolean,
+    onIncrement: (String) -> Unit,
+    onDecrement: (String) -> Unit,
+    onClearCart: () -> Unit,
+    onAddItem: (name: String, priceFiat: Double) -> Unit,
+    onUpdateItem: (id: String, name: String, priceFiat: Double) -> Unit,
+    onDeleteItem: (String) -> Unit,
+    onResetDefaults: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    var editingItem by remember { mutableStateOf<PosCatalogItem?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    val totalSelectedCount = quantities.values.sum()
+
+    if (showAddDialog || editingItem != null) {
+        CatalogItemEditorDialog(
+            currency = currency,
+            existing = editingItem,
+            onSave = { name, price ->
+                val cur = editingItem
+                if (cur == null) onAddItem(name, price)
+                else onUpdateItem(cur.id, name, price)
+                showAddDialog = false
+                editingItem = null
+            },
+            onDelete = editingItem?.let { item ->
+                {
+                    onDeleteItem(item.id)
+                    editingItem = null
+                }
+            },
+            onDismiss = {
+                showAddDialog = false
+                editingItem = null
+            },
+        )
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Cart & Catalog Toolbar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (totalSelectedCount > 0) {
+                        "Cart: $totalSelectedCount item(s)"
+                    } else {
+                        "Tap to add · Hold to edit"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (totalSelectedCount > 0) FontWeight.Bold else FontWeight.Medium,
+                    color = if (totalSelectedCount > 0) cs.primary else cs.onSurfaceVariant,
+                )
+                if (totalSelectedCount > 0) {
+                    TextButton(
+                        onClick = onClearCart,
+                        modifier = Modifier.heightIn(min = 40.dp),
+                    ) {
+                        Text("Clear", color = cs.error)
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(
+                    onClick = onResetDefaults,
+                    enabled = enabled,
+                    modifier = Modifier.heightIn(min = 42.dp),
+                ) {
+                    Text("Reset")
+                }
+                Surface(
+                    onClick = { showAddDialog = true },
+                    enabled = enabled,
+                    shape = RoundedCornerShape(999.dp),
+                    color = cs.primaryContainer,
+                    modifier = Modifier.heightIn(min = 42.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PlusGlyph(tint = cs.onPrimaryContainer, modifier = Modifier.size(12.dp))
+                        Text(
+                            text = "Add Item",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (items.isEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = cs.surfaceContainerLow,
+            ) {
+                Text(
+                    text = "Menu catalog empty. Tap + Add Item or Reset to restore starter items.",
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        } else {
+            // 2-column grid (regular Rows inside scrollable tab parent — zero nested lazy containers!)
+            items.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pair.forEach { item ->
+                        val qty = quantities[item.id] ?: 0
+                        val selected = qty > 0
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 82.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .combinedClickable(
+                                    enabled = enabled,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onIncrement(item.id)
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        editingItem = item
+                                    },
+                                ),
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (selected) cs.primaryContainer else cs.surfaceContainerLow,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.65f),
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (qty > 0) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = cs.primary,
+                                        ) {
+                                            Text(
+                                                text = "${qty}x",
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = cs.onPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = TapSettleStateMachine.formatFiatAmount(currency, item.priceFiat),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.85f) else cs.onSurfaceVariant,
+                                    )
+                                    if (qty > 0) {
+                                        Surface(
+                                            onClick = { onDecrement(item.id) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = cs.surface,
+                                        ) {
+                                            Text(
+                                                text = " − ",
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = cs.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (pair.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogItemEditorDialog(
+    currency: FiatCurrency,
+    existing: PosCatalogItem?,
+    onSave: (name: String, priceFiat: Double) -> Unit,
+    onDelete: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var nameInput by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
+    var priceInput by remember(existing) {
+        mutableStateOf(
+            existing?.priceFiat?.let { p ->
+                if (p % 1.0 == 0.0) p.toLong().toString() else p.toString()
+            }.orEmpty(),
+        )
+    }
+
+    val parsedPrice = priceInput.trim().toDoubleOrNull()
+    val canSave = nameInput.trim().isNotBlank() && parsedPrice != null && parsedPrice.isFinite() && parsedPrice > 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "Add Menu Item" else "Edit Menu Item") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it.take(40) },
+                    label = { Text("Item Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = priceInput,
+                    onValueChange = { priceInput = it },
+                    label = { Text("Price (${currency.displayCode})") },
+                    prefix = { Text(currency.symbol) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (nameInput.isNotBlank() && parsedPrice != null) onSave(nameInput.trim(), parsedPrice) },
+                enabled = canSave,
+            ) {
+                Text(if (existing == null) "Add Item" else "Save")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onDelete != null) {
+                    TextButton(onClick = onDelete) {
+                        Text("Delete", color = cs.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        },
+    )
+}
+
 @Composable
 private fun MerchantProfileBannerRow(
     profile: com.solvelt.app.feature.account.MerchantProfile,
     recipientSummary: String,
     onOpenMerchantSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
         onClick = onOpenMerchantSettings,
+        modifier = modifier,
         shape = RoundedCornerShape(18.dp),
         color = cs.surfaceContainerLow,
         border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f)),
@@ -905,6 +1418,8 @@ private fun RecipientModifierTray(
 private fun MerchantActiveInvoiceView(
     invoice: TapSettleInvoice,
     uiState: TapSettleUiState,
+    onToggleSoundbox: () -> Unit,
+    onTestSoundbox: () -> Unit,
     onSimulateTapCheckout: () -> Unit,
     onExternalSigChange: (String) -> Unit,
     onVerifyExternalSig: (String) -> Unit,
@@ -919,6 +1434,9 @@ private fun MerchantActiveInvoiceView(
         CustomerPresentDialog(
             invoice = invoice,
             nfcActive = uiState.nfcBroadcastActive,
+            soundboxEnabled = uiState.soundboxEnabled,
+            onToggleSoundbox = onToggleSoundbox,
+            onTestSoundbox = onTestSoundbox,
             onDismiss = { showCustomerPresent = false },
         )
     }
@@ -1211,6 +1729,9 @@ private fun NfcPulseRings(
 private fun CustomerPresentDialog(
     invoice: TapSettleInvoice,
     nfcActive: Boolean,
+    soundboxEnabled: Boolean,
+    onToggleSoundbox: () -> Unit,
+    onTestSoundbox: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1294,13 +1815,24 @@ private fun CustomerPresentDialog(
                     textAlign = TextAlign.Center,
                 )
 
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Back to Register")
+                    SoundboxPillButton(
+                        enabled = soundboxEnabled,
+                        onToggle = onToggleSoundbox,
+                        onTest = onTestSoundbox,
+                    )
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp),
+                    ) {
+                        Text("Back to Register")
+                    }
                 }
             }
         }
@@ -1316,57 +1848,104 @@ private fun DailyRegisterStrip(
     todayCount: Int,
     todayUsdcTotal: Double,
     historyCount: Int,
+    onOpenTreasurySweep: () -> Unit,
     onOpenLedger: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val sem = MaterialTheme.semantic
     Surface(
-        onClick = onOpenLedger,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = cs.surfaceContainerLow,
         border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Surface(
-                modifier = Modifier.size(38.dp),
-                shape = CircleShape,
-                color = sem.successContainer,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    HistoryLedgerGlyph(tint = sem.onSuccessContainer, modifier = Modifier.size(18.dp))
+                Surface(
+                    modifier = Modifier.size(38.dp),
+                    shape = CircleShape,
+                    color = sem.successContainer,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        HistoryLedgerGlyph(tint = sem.onSuccessContainer, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Today's Verified Register",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "$todayCount settled • $${String.format(Locale.US, "%.2f", todayUsdcTotal)} USDC",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = cs.onSurfaceVariant,
+                    )
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Today's Verified Register",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "$todayCount settled • $${String.format(Locale.US, "%.2f", todayUsdcTotal)} USDC",
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = cs.onSurfaceVariant,
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = cs.surfaceContainerHigh,
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "Ledger ($historyCount)",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.primary,
-                )
+                Surface(
+                    onClick = onOpenTreasurySweep,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    color = cs.primaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        VaultSweepGlyph(tint = cs.onPrimaryContainer, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Sweep Shift",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onOpenLedger,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    color = cs.surfaceContainerHigh,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        HistoryLedgerGlyph(tint = cs.primary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Ledger ($historyCount)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1378,6 +1957,7 @@ private fun VerifiedReceiptsSheet(
     records: List<VerifiedReceiptRecord>,
     todayCount: Int,
     todayUsdcTotal: Double,
+    onOpenTreasurySweep: () -> Unit,
     onClearAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1409,7 +1989,7 @@ private fun VerifiedReceiptsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Verified On-Chain Ledger",
                         style = MaterialTheme.typography.titleLarge,
@@ -1421,12 +2001,59 @@ private fun VerifiedReceiptsSheet(
                         color = cs.onSurfaceVariant,
                     )
                 }
-                if (records.isNotEmpty()) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Close")
+                }
+            }
+
+            if (records.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                ReceiptCsvExporter.exportAndShareCsv(context, records)
+                                    .onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            err.message ?: "Failed to export CSV ledger",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                            }
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
+                    ) {
+                        CsvExportGlyph(tint = cs.primary, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export CSV", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenTreasurySweep,
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
+                    ) {
+                        VaultSweepGlyph(tint = cs.primary, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sweep RWA", maxLines = 1)
+                    }
                     TextButton(
                         onClick = onClearAll,
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        modifier = Modifier.heightIn(min = 44.dp),
                     ) {
-                        Text("Clear All", color = cs.error)
+                        Text("Clear", color = cs.error)
                     }
                 }
             }

@@ -253,8 +253,20 @@ fun ConvictionCard(
                     }
                 }
 
-                // 24h Top Pool OHLCV Sparkline Chart
-                if (xray.market.sparkline24h.size >= 2) {
+                // Interactive 24H / 7D Native Compose OHLCV Forensic Chart (zero WebViews)
+                if (xray.market.ohlcv24h.size >= 2 || xray.market.ohlcv7d.size >= 2) {
+                    ForensicOhlcvChart(
+                        candles24h = xray.market.ohlcv24h,
+                        candles7d = xray.market.ohlcv7d,
+                        priceChange24hPct = xray.market.priceChange24hPct,
+                        priceChange7dPct = xray.market.priceChange7dPct,
+                        anomalousTimestampsSec = xray.trades.anomalousTimestampsSec,
+                        totalAnomalousCount = xray.trades.anomalousCount,
+                        isVerifiedRwa = xray.verdict == XrayVerdict.VERIFIED_RWA && xray.rwaVerification.verified,
+                        rwaIssuerName = xray.rwaVerification.issuerName,
+                        reserveUsdFormatted = formatUsdCompact(xray.market.totalReserveInUsd),
+                    )
+                } else if (xray.market.sparkline24h.size >= 2) {
                     val changePct = xray.market.priceChange24hPct
                     val isUp = (changePct ?: (xray.market.sparkline24h.last() - xray.market.sparkline24h.first())) >= 0.0
                     Surface(

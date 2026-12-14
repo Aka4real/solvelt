@@ -248,6 +248,16 @@ data class XrayTokenDto(
 )
 
 @Serializable
+data class XrayOhlcvCandleDto(
+    val t: Long,
+    val o: Double,
+    val h: Double,
+    val l: Double,
+    val c: Double,
+    val v: Double = 0.0,
+)
+
+@Serializable
 data class XrayMarketDto(
     val priceUsd: String? = null,
     val fdvUsd: String? = null,
@@ -258,7 +268,10 @@ data class XrayMarketDto(
     val uniqueTraders24hTopPoolsSum: Int? = null,
     val topPoolAddress: String? = null,
     val priceChange24hPct: Double? = null,
+    val priceChange7dPct: Double? = null,
     val sparkline24h: List<Double> = emptyList(),
+    val ohlcv24h: List<XrayOhlcvCandleDto> = emptyList(),
+    val ohlcv7d: List<XrayOhlcvCandleDto> = emptyList(),
 )
 
 @Serializable
@@ -331,6 +344,7 @@ data class XrayTradesDto(
     val totalChecked: Int = 0,
     val anomalousCount: Int = 0,
     val anomalousPct: Double = 0.0,
+    val anomalousTimestampsSec: List<Long> = emptyList(),
 )
 
 @Serializable

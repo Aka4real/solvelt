@@ -1323,15 +1323,42 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
         return new Response(JSON.stringify({ data: { attributes: { holders: [] } } }), { status: 200 });
       }
       if (url.includes(`/tokens/${NVDAX_MINT}/trades`)) {
-        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            data: [
+              { attributes: { is_anomalous: true, block_timestamp: "2026-12-13T10:15:00Z" } },
+              { attributes: { is_anomalous: false, block_timestamp: "2026-12-13T10:30:00Z" } },
+              { attributes: { is_anomalous: true, block_timestamp: "1797157500" } },
+            ],
+          }),
+          { status: 200 },
+        );
       }
       if (url.includes(`/pools/${TOP_LIQ_POOL}/ohlcv/hour`)) {
         const parsed = new URL(url);
-        expect(parsed.searchParams.get("aggregate")).toBe("1");
-        expect(parsed.searchParams.get("limit")).toBe("24");
+        const aggregate = parsed.searchParams.get("aggregate");
+        const limit = parsed.searchParams.get("limit");
         expect(parsed.searchParams.get("currency")).toBe("usd");
         expect(parsed.searchParams.get("token")).toBe(NVDAX_MINT);
         expect(parsed.searchParams.get("include_empty_intervals")).toBe("true");
+        if (aggregate === "4") {
+          expect(limit).toBe("42");
+          return new Response(
+            JSON.stringify({
+              data: {
+                attributes: {
+                  ohlcv_list: [
+                    [1797148800, 115, 160, 110, 150.0, 22000],
+                    [1797134400, 100, 120, 99, 115.0, 18000],
+                  ],
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        expect(aggregate).toBe("1");
+        expect(limit).toBe("24");
         // Deliberately unsorted timestamps + one invalid zero row to verify sorting/filtering.
         return new Response(
           JSON.stringify({
@@ -1359,13 +1386,30 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
       market: {
         topPoolAddress: string | null;
         priceChange24hPct: number | null;
+        priceChange7dPct: number | null;
         sparkline24h: number[];
+        ohlcv24h: Array<{ t: number; o: number; h: number; l: number; c: number; v: number }>;
+        ohlcv7d: Array<{ t: number; o: number; h: number; l: number; c: number; v: number }>;
+      };
+      trades: {
+        totalChecked: number;
+        anomalousCount: number;
+        anomalousTimestampsSec: number[];
       };
     };
     expect(json.verdict).toBe("VERIFIED_RWA");
     expect(json.market.topPoolAddress).toBe(TOP_LIQ_POOL);
     expect(json.market.sparkline24h).toEqual([120, 135, 150]);
     expect(json.market.priceChange24hPct).toBe(25);
+    expect(json.market.ohlcv24h).toHaveLength(3);
+    expect(json.market.ohlcv24h[0]).toEqual({ t: 1797150000, o: 120, h: 125, l: 119, c: 120, v: 4000 });
+    expect(json.market.ohlcv7d).toHaveLength(2);
+    expect(json.market.priceChange7dPct).toBe(30.43);
+    expect(json.trades.anomalousCount).toBe(2);
+    expect(json.trades.anomalousTimestampsSec).toEqual([
+      Math.floor(Date.parse("2026-12-13T10:15:00Z") / 1000),
+      1797157500,
+    ]);
   });
 
   it("serves priority-sorted Solana RWA markets via GET /v1/rwas/solana with 300s KV cache", async () => {

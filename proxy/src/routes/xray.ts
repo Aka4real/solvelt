@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import { ATTRIBUTION, isValidBase58Address } from "../constants.js";
 import {
-  fetchPoolOhlcvSparkline24h,
+  extractAnomalousTradeTimestamps,
+  fetchPoolOhlcvSeries,
   fetchTokenXrayInputs,
   lookupRwaBySymbolOrMint,
 } from "../services/coingecko.js";
@@ -33,7 +34,7 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
     return c.json({ error: "Invalid Solana token mint address" }, 400);
   }
 
-  const cacheKey = `xray:solana:v3:${mint}`;
+  const cacheKey = `xray:solana:v4:${mint}`;
   try {
     const cached = await c.env.SOLVELT_KV?.get<Record<string, unknown>>(cacheKey, "json");
     if (cached && cached.mint === mint) {
@@ -76,7 +77,7 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
   const top10Pct = parseFiniteNumber(infoAttrs?.holders?.distribution_percentage?.top_10);
   const isNsfw = infoAttrs?.is_nsfw === true;
 
-  // Read unique_traders from top pools included in tokenData and fetch 24h OHLCV sparkline.
+  // Read unique_traders from top pools included in tokenData and fetch 24H + 7D OHLCV series in parallel.
   const pools = raw.tokenData?.included ?? [];
   let topPoolAddress: string | null = null;
   let topPoolReserveUsd = -1;
@@ -92,9 +93,14 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
       topPoolAddress = candidateAddr;
     }
   }
-  const sparkline = topPoolAddress
-    ? await fetchPoolOhlcvSparkline24h(c.env, topPoolAddress, mint)
-    : null;
+  const [ohlcv24hRes, ohlcv7dRes] = topPoolAddress
+    ? await Promise.allSettled([
+        fetchPoolOhlcvSeries(c.env, topPoolAddress, mint, 1, 24),
+        fetchPoolOhlcvSeries(c.env, topPoolAddress, mint, 4, 42),
+      ])
+    : [null, null];
+  const ohlcv24h = ohlcv24hRes && ohlcv24hRes.status === "fulfilled" ? ohlcv24hRes.value : null;
+  const ohlcv7d = ohlcv7dRes && ohlcv7dRes.status === "fulfilled" ? ohlcv7dRes.value : null;
   let maxPoolUniqueTraders24h: number | null = null;
   let sumUniqueTraders24h = 0;
   let sawPoolUniqueTraders = false;
@@ -268,8 +274,11 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
       uniqueTraders24hTopPool: maxPoolUniqueTraders24h,
       uniqueTraders24hTopPoolsSum: sawPoolUniqueTraders ? sumUniqueTraders24h : null,
       topPoolAddress,
-      priceChange24hPct: sparkline?.priceChange24hPct ?? null,
-      sparkline24h: sparkline?.prices ?? [],
+      priceChange24hPct: ohlcv24h?.priceChangePct ?? null,
+      priceChange7dPct: ohlcv7d?.priceChangePct ?? null,
+      sparkline24h: ohlcv24h?.prices ?? [],
+      ohlcv24h: ohlcv24h?.candles ?? [],
+      ohlcv7d: ohlcv7d?.candles ?? [],
     },
     security: {
       mintAuthority: mintAuthorityRaw,
@@ -303,6 +312,7 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
       totalChecked: totalTradesChecked,
       anomalousCount: anomalousTradesCount,
       anomalousPct: anomalousTradesPct,
+      anomalousTimestampsSec: extractAnomalousTradeTimestamps(raw.trades),
     },
     indicators,
     flags: indicators,

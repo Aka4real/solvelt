@@ -420,6 +420,104 @@ internal fun HistoryLedgerGlyph(tint: Color, modifier: Modifier = Modifier.size(
     }
 }
 
+@Composable
+internal fun SpeakerGlyph(
+    muted: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier.size(16.dp),
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.10f
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val body = Path().apply {
+            moveTo(w * 0.14f, h * 0.38f)
+            lineTo(w * 0.32f, h * 0.38f)
+            lineTo(w * 0.54f, h * 0.20f)
+            lineTo(w * 0.54f, h * 0.80f)
+            lineTo(w * 0.32f, h * 0.62f)
+            lineTo(w * 0.14f, h * 0.62f)
+            close()
+        }
+        drawPath(body, color = tint)
+        if (muted) {
+            drawLine(tint, Offset(w * 0.66f, h * 0.36f), Offset(w * 0.88f, h * 0.64f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.88f, h * 0.36f), Offset(w * 0.66f, h * 0.64f), strokeWidth = sw, cap = StrokeCap.Round)
+        } else {
+            drawArc(
+                color = tint,
+                startAngle = -45f,
+                sweepAngle = 90f,
+                useCenter = false,
+                topLeft = Offset(w * 0.44f, h * 0.28f),
+                size = Size(w * 0.32f, h * 0.44f),
+                style = stroke,
+            )
+            drawArc(
+                color = tint,
+                startAngle = -48f,
+                sweepAngle = 96f,
+                useCenter = false,
+                topLeft = Offset(w * 0.48f, h * 0.16f),
+                size = Size(w * 0.44f, h * 0.68f),
+                style = stroke,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CsvExportGlyph(tint: Color, modifier: Modifier = Modifier.size(15.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawLine(tint, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.64f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.32f, h * 0.46f), Offset(w * 0.50f, h * 0.64f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.68f, h * 0.46f), Offset(w * 0.50f, h * 0.64f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        val tray = Path().apply {
+            moveTo(w * 0.18f, h * 0.64f)
+            lineTo(w * 0.18f, h * 0.84f)
+            lineTo(w * 0.82f, h * 0.84f)
+            lineTo(w * 0.82f, h * 0.64f)
+        }
+        drawPath(tray, color = tint, style = stroke)
+    }
+}
+
+@Composable
+internal fun PlusGlyph(tint: Color, modifier: Modifier = Modifier.size(14.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.14f
+        drawLine(tint, Offset(w * 0.50f, h * 0.18f), Offset(w * 0.50f, h * 0.82f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.18f, h * 0.50f), Offset(w * 0.82f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+internal fun VaultSweepGlyph(tint: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val shield = Path().apply {
+            moveTo(w * 0.50f, h * 0.12f)
+            lineTo(w * 0.84f, h * 0.26f)
+            lineTo(w * 0.84f, h * 0.56f)
+            lineTo(w * 0.50f, h * 0.88f)
+            lineTo(w * 0.16f, h * 0.56f)
+            lineTo(w * 0.16f, h * 0.26f)
+            close()
+        }
+        drawPath(shield, color = tint, style = stroke)
+        drawLine(tint, Offset(w * 0.36f, h * 0.52f), Offset(w * 0.48f, h * 0.64f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.48f, h * 0.64f), Offset(w * 0.66f, h * 0.40f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Expressive Mode Switcher (Collect / Pay)
 // ---------------------------------------------------------------------------

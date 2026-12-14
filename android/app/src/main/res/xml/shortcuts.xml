@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="charge_pos"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_pos"
+        android:shortcutShortLabel="@string/shortcut_pos_short"
+        android:shortcutLongLabel="@string/shortcut_pos_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="solvelt://pos"
+            android:targetClass="com.solvelt.app.MainActivity"
+            android:targetPackage="com.solvelt.app" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="scan_pay"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_scan"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="solvelt://scan-pay"
+            android:targetClass="com.solvelt.app.MainActivity"
+            android:targetPackage="com.solvelt.app" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="token_xray"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_xray"
+        android:shortcutShortLabel="@string/shortcut_xray_short"
+        android:shortcutLongLabel="@string/shortcut_xray_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="solvelt://xray"
+            android:targetClass="com.solvelt.app.MainActivity"
+            android:targetPackage="com.solvelt.app" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="portfolio_pulse"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_pulse"
+        android:shortcutShortLabel="@string/shortcut_pulse_short"
+        android:shortcutLongLabel="@string/shortcut_pulse_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="solvelt://pulse"
+            android:targetClass="com.solvelt.app.MainActivity"
+            android:targetPackage="com.solvelt.app" />
+    </shortcut>
+</shortcuts>

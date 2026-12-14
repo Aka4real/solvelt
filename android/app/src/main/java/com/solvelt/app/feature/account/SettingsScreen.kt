@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -43,7 +44,11 @@ import androidx.compose.ui.unit.dp
 import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solanamobile.seekerconnect.compose.SeekerConnectButtonVariant
 import com.solvelt.app.BuildConfig
+import com.solvelt.app.R
 import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.system.LensRugXrayTileService
+import com.solvelt.app.core.system.SolVeltQuickTileHelper
+import com.solvelt.app.core.system.TapSettlePosTileService
 import com.solvelt.app.ui.components.ClusterMenuPill
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.semantic
@@ -72,6 +77,7 @@ fun SettingsScreen(
     onClearMessages: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val activeUser = uiState.activeUser
     val activeMerchant = uiState.activeMerchant
     var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
@@ -542,6 +548,66 @@ fun SettingsScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Seeker OS Quick-Launch",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Pin TapSettle POS & LensRug X-Ray to Android Quick Settings, or long-press the SolVelt icon for 1-tap launcher shortcuts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            SolVeltQuickTileHelper.requestAddTile(
+                                context = context,
+                                serviceClass = TapSettlePosTileService::class.java,
+                                label = context.getString(R.string.tile_pos_label),
+                                iconRes = R.drawable.ic_tile_pos,
+                            )
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Add POS Tile", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            SolVeltQuickTileHelper.requestAddTile(
+                                context = context,
+                                serviceClass = LensRugXrayTileService::class.java,
+                                label = context.getString(R.string.tile_xray_label),
+                                iconRes = R.drawable.ic_tile_xray,
+                            )
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Add X-Ray Tile", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }

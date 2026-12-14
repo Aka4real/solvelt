@@ -1,5 +1,6 @@
 package com.solvelt.app.feature.tapsettle
 
+import android.content.SharedPreferences
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.solanamobile.seekerconnect.SeekerConnectException
@@ -10,6 +11,7 @@ import com.solvelt.app.core.network.PosExecuteRequestDto
 import com.solvelt.app.core.network.PosExecuteResponseDto
 import com.solvelt.app.core.network.PosQuoteRequestDto
 import com.solvelt.app.core.network.PosQuoteResponseDto
+import com.solvelt.app.core.network.QuickBuyQuoteRequestDto
 import com.solvelt.app.core.network.RouteMode
 import com.solvelt.app.core.network.SolVeltApiClient
 import com.solvelt.app.core.network.SolVeltApiException
@@ -28,6 +30,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,7 +47,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Coordinates the full TapSettle Merchant & Buyer settlement lifecycle:
- * `CREATED -> QUOTED -> SIGNED -> SUBMITTED -> CONFIRMED -> PAID` (or `UNDERPAID` / `FAILED`).
+ * `CREATED -> QUOTED -> SIGNED -> SUBMITTED -> CONFIRMED -> PAID` (or `UNDERPAID` / `FAILED`),
+ * offline Counter Soundbox alerts, Quick-Tap POS Catalog, and Shift-Close Treasury Auto-Sweep.
  */
 class TapSettleController(
     private val wallet: SolVeltWalletManager,
@@ -54,13 +58,22 @@ class TapSettleController(
     appContext: android.content.Context? = null,
     private val receiptStore: TapSettleReceiptStore? = appContext?.let(::TapSettleReceiptStore),
     accountState: StateFlow<AccountUiState>? = null,
+    private val soundbox: TapSettleSoundbox? = appContext?.let(::TapSettleSoundbox),
+    private val catalogStore: TapSettleCatalogStore? = appContext?.let(::TapSettleCatalogStore),
 ) {
+    private val prefs: SharedPreferences? = appContext?.applicationContext?.getSharedPreferences(
+        PREFS_NAME,
+        android.content.Context.MODE_PRIVATE,
+    )
+    private val initialMerchant = accountState?.value?.activeMerchant
+        ?: com.solvelt.app.feature.account.MerchantProfile()
     private val initialReceiptSummary = receiptStore?.todayVerifiedSummary()
     private val _state = MutableStateFlow(
         TapSettleUiState(
             nfcAvailable = nfcAvailable,
-            merchantProfile = accountState?.value?.activeMerchant
-                ?: com.solvelt.app.feature.account.MerchantProfile(),
+            merchantProfile = initialMerchant,
+            soundboxEnabled = prefs?.getBoolean(KEY_SOUNDBOX_ENABLED, true) ?: true,
+            catalogItems = catalogStore?.items(FiatCurrency.NGN, initialMerchant.businessCategory).orEmpty(),
             receiptHistory = receiptStore?.records?.value.orEmpty(),
             todayVerifiedCount = initialReceiptSummary?.count ?: 0,
             todayVerifiedUsdcTotal = initialReceiptSummary?.totalUsdcEquivalent ?: 0.0,
@@ -70,11 +83,12 @@ class TapSettleController(
 
     private var activeJob: Job? = null
     private var tokensJob: Job? = null
+    private var sweepJob: Job? = null
 
     init {
         scope.launch { refreshRatesInternal() }
 
-        // Keep registered merchant profile, default currency, and receiving wallet synced.
+        // Keep registered merchant profile, default currency, receiving wallet, and default catalog synced.
         accountState?.onEach { acct ->
             val merchant = acct.activeMerchant
             val prevMerchant = _state.value.merchantProfile
@@ -101,11 +115,13 @@ class TapSettleController(
                         if (connectedPubkeyFromWallet() != null) MerchantTargetMode.CONNECTED_WALLET else MerchantTargetMode.DEMO_MERCHANT
                     else -> cur.merchantMode
                 }
+                val refreshedCatalog = catalogStore?.items(nextCurrency, merchant.businessCategory) ?: cur.catalogItems
                 cur.copy(
                     merchantProfile = merchant,
                     currency = nextCurrency,
                     amountInput = nextAmount,
                     merchantMode = nextMerchantMode,
+                    catalogItems = refreshedCatalog,
                 )
             }
         }?.launchIn(scope)
@@ -189,7 +205,17 @@ class TapSettleController(
             } else {
                 current.amountInput
             }
-            current.copy(currency = currency, amountInput = updatedAmount, errorMessage = null)
+            val changed = current.currency != currency
+            val refreshedItems = catalogStore?.items(currency, current.merchantProfile.businessCategory)
+                ?: current.catalogItems
+            current.copy(
+                currency = currency,
+                amountInput = updatedAmount,
+                catalogItems = refreshedItems,
+                cartQuantities = if (changed) emptyMap() else current.cartQuantities,
+                itemNote = if (changed && current.cartQuantities.isNotEmpty()) "" else current.itemNote,
+                errorMessage = null,
+            )
         }
     }
 
@@ -197,13 +223,20 @@ class TapSettleController(
         _state.update { current ->
             current.copy(
                 amountInput = TapSettleStateMachine.applyKeypadPress(current.amountInput, key),
+                cartQuantities = emptyMap(),
                 errorMessage = null,
             )
         }
     }
 
     fun selectPresetAmount(amount: Long) {
-        _state.update { it.copy(amountInput = amount.toString(), errorMessage = null) }
+        _state.update {
+            it.copy(
+                amountInput = amount.toString(),
+                cartQuantities = emptyMap(),
+                errorMessage = null,
+            )
+        }
     }
 
     fun selectTipPercent(tipPercent: Int) {
@@ -221,6 +254,129 @@ class TapSettleController(
     fun updateItemNote(raw: String) {
         _state.update {
             it.copy(itemNote = raw.take(64), errorMessage = null)
+        }
+    }
+
+    fun toggleSoundbox() {
+        val next = !_state.value.soundboxEnabled
+        prefs?.edit()?.putBoolean(KEY_SOUNDBOX_ENABLED, next)?.apply()
+        _state.update { it.copy(soundboxEnabled = next) }
+        if (next) {
+            soundbox?.announceTest()
+        }
+    }
+
+    fun testSoundbox() {
+        soundbox?.announceTest()
+    }
+
+    fun shutdown() {
+        soundbox?.shutdown()
+    }
+
+    fun selectPosInputMode(mode: PosInputMode) {
+        _state.update { it.copy(posInputMode = mode, errorMessage = null) }
+    }
+
+    fun incrementCartItem(itemId: String) {
+        _state.update { current ->
+            val updatedQty = current.cartQuantities.toMutableMap().apply {
+                this[itemId] = (this[itemId] ?: 0) + 1
+            }
+            val summary = PosCartFormatter.buildSummary(current.catalogItems, updatedQty)
+            current.copy(
+                cartQuantities = updatedQty,
+                amountInput = summary.formattedAmountInput,
+                itemNote = summary.itemNote,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun decrementCartItem(itemId: String) {
+        _state.update { current ->
+            val existing = current.cartQuantities[itemId] ?: 0
+            if (existing <= 0) return@update current
+            val updatedQty = current.cartQuantities.toMutableMap().apply {
+                if (existing <= 1) remove(itemId) else this[itemId] = existing - 1
+            }
+            val summary = PosCartFormatter.buildSummary(current.catalogItems, updatedQty)
+            current.copy(
+                cartQuantities = updatedQty,
+                amountInput = summary.formattedAmountInput,
+                itemNote = summary.itemNote,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun clearCart() {
+        _state.update { current ->
+            current.copy(
+                cartQuantities = emptyMap(),
+                amountInput = "",
+                itemNote = "",
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun addCatalogItem(name: String, priceFiat: Double) {
+        val store = catalogStore ?: return
+        val cur = _state.value
+        val updatedItems = store.addItem(name, priceFiat, cur.merchantProfile.businessCategory)
+        _state.update { it.copy(catalogItems = updatedItems, errorMessage = null) }
+    }
+
+    fun updateCatalogItem(id: String, name: String, priceFiat: Double) {
+        val store = catalogStore ?: return
+        val updatedItems = store.updateItem(id, name, priceFiat)
+        _state.update { current ->
+            if (current.cartQuantities.containsKey(id)) {
+                val summary = PosCartFormatter.buildSummary(updatedItems, current.cartQuantities)
+                current.copy(
+                    catalogItems = updatedItems,
+                    amountInput = summary.formattedAmountInput,
+                    itemNote = summary.itemNote,
+                    errorMessage = null,
+                )
+            } else {
+                current.copy(catalogItems = updatedItems, errorMessage = null)
+            }
+        }
+    }
+
+    fun deleteCatalogItem(id: String) {
+        val store = catalogStore ?: return
+        val updatedItems = store.deleteItem(id)
+        _state.update { current ->
+            val updatedQty = current.cartQuantities - id
+            if (current.cartQuantities.containsKey(id)) {
+                val summary = PosCartFormatter.buildSummary(updatedItems, updatedQty)
+                current.copy(
+                    catalogItems = updatedItems,
+                    cartQuantities = updatedQty,
+                    amountInput = summary.formattedAmountInput,
+                    itemNote = summary.itemNote,
+                    errorMessage = null,
+                )
+            } else {
+                current.copy(catalogItems = updatedItems, errorMessage = null)
+            }
+        }
+    }
+
+    fun resetCatalogDefaults() {
+        val store = catalogStore ?: return
+        val cur = _state.value
+        val defaults = store.resetToDefaults(cur.currency, cur.merchantProfile.businessCategory)
+        _state.update {
+            it.copy(
+                catalogItems = defaults,
+                cartQuantities = emptyMap(),
+                itemNote = "",
+                errorMessage = null,
+            )
         }
     }
 
@@ -279,6 +435,7 @@ class TapSettleController(
             it.copy(
                 invoice = null,
                 itemNote = "",
+                cartQuantities = emptyMap(),
                 nfcBroadcastActive = false,
                 externalSignatureInput = "",
                 isBusy = false,
@@ -1161,6 +1318,19 @@ class TapSettleController(
                             receivedAtomic = verify.receivedAtomic,
                             slot = verify.slot,
                         )
+                        if (_state.value.soundboxEnabled) {
+                            val receivedStr = if (expectedMint == SolanaPda.SOL_MINT_BASE58) {
+                                "+${TapSettleStateMachine.formatRawTokenAmount(verify.receivedAtomic, 9)} SOL"
+                            } else {
+                                "+${TapSettleStateMachine.formatRawTokenAmount(verify.receivedAtomic, TapSettleStateMachine.USDC_DECIMALS)} USDC"
+                            }
+                            soundbox?.announcePaid(
+                                fiatDisplay = paid.fiatDisplay,
+                                receivedDisplay = receivedStr,
+                                merchantLabel = paid.merchantLabel,
+                                itemNote = paid.itemNote,
+                            )
+                        }
                         return
                     } else {
                         val underpaid = TapSettleStateMachine.transition(current, PaymentStage.UNDERPAID).copy(
@@ -1168,6 +1338,7 @@ class TapSettleController(
                             statusMessage = "Confirmed receipt (${verify.receivedAtomic}) is below minimum expected ($minExpectedAtomic).",
                         )
                         _state.update { it.copy(invoice = underpaid) }
+                        if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = true)
                         return
                     }
                 }
@@ -1183,6 +1354,7 @@ class TapSettleController(
                         statusMessage = "Confirmed on-chain, but balance delta is underpaid (shortfall: ${verify.shortfallAtomic} base units).",
                     )
                     _state.update { it.copy(invoice = underpaid) }
+                    if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = true)
                     return
                 }
                 VerifyReceiptStatus.FAILED -> {
@@ -1192,6 +1364,7 @@ class TapSettleController(
                         statusMessage = "Transaction failed on-chain (meta.err != null).",
                     )
                     _state.update { it.copy(invoice = failed) }
+                    if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = false)
                     return
                 }
                 VerifyReceiptStatus.PENDING -> {
@@ -1322,11 +1495,545 @@ class TapSettleController(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Shift-Close Treasury Auto-Sweep (CoinGecko RWA Whitelist + Jupiter V2)
+    // -------------------------------------------------------------------------
+
+    fun openTreasurySweep(cluster: ClusterConfig, connectedPubkey: String?) {
+        val cur = _state.value
+        val pct = cur.treasurySweep.selectedPercent.takeIf { it > 0 } ?: 30
+        val defaultInput = computeSweepUsdcInput(pct, cur.todayVerifiedUsdcTotal)
+        val vaultAddr = resolveVaultRecipient(connectedPubkey)
+
+        _state.update { state ->
+            state.copy(
+                treasurySweep = state.treasurySweep.copy(
+                    visible = true,
+                    loadingAssets = true,
+                    selectedPercent = pct,
+                    amountUsdcInput = defaultInput,
+                    quote = null,
+                    signature = null,
+                    explorerUrl = null,
+                    statusMessage = null,
+                    errorMessage = null,
+                    vaultRecipientDisplay = shortenBase58(vaultAddr),
+                ),
+            )
+        }
+
+        sweepJob?.cancel()
+        sweepJob = scope.launch {
+            val loadedAssets = runCatching { api.fetchSolanaRwaMarkets().items }.getOrDefault(emptyList())
+                .map { item ->
+                    val defaultDecimals = if (item.issuerName.contains("xStocks", ignoreCase = true) ||
+                        item.issuerName.contains("Backed", ignoreCase = true) ||
+                        item.issuerName.contains("Ondo", ignoreCase = true)
+                    ) {
+                        8
+                    } else {
+                        6
+                    }
+                    TreasurySweepAsset(
+                        mint = item.mint,
+                        symbol = item.symbol,
+                        name = item.name,
+                        issuerName = item.issuerName.ifBlank { "Verified RWA" },
+                        isRwa = true,
+                        decimals = defaultDecimals,
+                        priceUsd = item.priceUsd,
+                        priceChange24hPct = item.priceChange24hPct,
+                    )
+                }
+                .toMutableList()
+
+            val solUsd = _state.value.rates?.solRates?.get(FiatCurrency.USD)
+            if (loadedAssets.none { it.mint == SolanaPda.SOL_MINT_BASE58 }) {
+                loadedAssets.add(
+                    TreasurySweepAsset(
+                        mint = SolanaPda.SOL_MINT_BASE58,
+                        symbol = "SOL",
+                        name = "Solana",
+                        issuerName = "Native Gas & Ecosystem",
+                        isRwa = false,
+                        decimals = 9,
+                        priceUsd = solUsd,
+                    ),
+                )
+            }
+
+            val currentSelected = _state.value.treasurySweep.selectedMint
+            val chosenMint = if (loadedAssets.any { it.mint == currentSelected }) {
+                currentSelected
+            } else {
+                loadedAssets.firstOrNull()?.mint ?: SolanaPda.SOL_MINT_BASE58
+            }
+
+            _state.update { state ->
+                state.copy(
+                    treasurySweep = state.treasurySweep.copy(
+                        loadingAssets = false,
+                        assets = loadedAssets,
+                        selectedMint = chosenMint,
+                    ),
+                )
+            }
+            requestTreasurySweepQuoteInternal(cluster, connectedPubkey)
+        }
+    }
+
+    fun dismissTreasurySweep() {
+        sweepJob?.cancel()
+        _state.update { state ->
+            state.copy(treasurySweep = state.treasurySweep.copy(visible = false, isBusy = false, busyLabel = null))
+        }
+    }
+
+    fun selectSweepAsset(mint: String, cluster: ClusterConfig, connectedPubkey: String?) {
+        _state.update { state ->
+            state.copy(
+                treasurySweep = state.treasurySweep.copy(
+                    selectedMint = mint,
+                    quote = null,
+                    signature = null,
+                    explorerUrl = null,
+                    statusMessage = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        sweepJob?.cancel()
+        sweepJob = scope.launch { requestTreasurySweepQuoteInternal(cluster, connectedPubkey) }
+    }
+
+    fun selectSweepPercent(percent: Int, cluster: ClusterConfig, connectedPubkey: String?) {
+        val safePct = percent.coerceIn(1, 100)
+        val input = computeSweepUsdcInput(safePct, _state.value.todayVerifiedUsdcTotal)
+        _state.update { state ->
+            state.copy(
+                treasurySweep = state.treasurySweep.copy(
+                    selectedPercent = safePct,
+                    amountUsdcInput = input,
+                    quote = null,
+                    signature = null,
+                    explorerUrl = null,
+                    statusMessage = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        sweepJob?.cancel()
+        sweepJob = scope.launch { requestTreasurySweepQuoteInternal(cluster, connectedPubkey) }
+    }
+
+    fun updateSweepAmountUsdc(raw: String) {
+        val filtered = buildString {
+            var dotSeen = false
+            raw.trim().forEach { ch ->
+                if (ch.isDigit()) append(ch)
+                else if (ch == '.' && !dotSeen) {
+                    dotSeen = true
+                    append(ch)
+                }
+            }
+        }
+        _state.update { state ->
+            state.copy(
+                treasurySweep = state.treasurySweep.copy(
+                    amountUsdcInput = filtered,
+                    quote = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+    }
+
+    fun requestTreasurySweepQuote(cluster: ClusterConfig, connectedPubkey: String?) {
+        sweepJob?.cancel()
+        sweepJob = scope.launch { requestTreasurySweepQuoteInternal(cluster, connectedPubkey) }
+    }
+
+    fun executeMainnetTreasurySweep(host: ComponentActivity, cluster: ClusterConfig, connectedPubkey: String?) {
+        if (cluster != ClusterConfig.MAINNET) {
+            _state.update { state ->
+                state.copy(
+                    treasurySweep = state.treasurySweep.copy(
+                        errorMessage = "Switch cluster to Mainnet Beta for live Jupiter V2 RWA swaps.",
+                    ),
+                )
+            }
+            return
+        }
+        val pubkey = connectedPubkey ?: run {
+            _state.update { state ->
+                state.copy(treasurySweep = state.treasurySweep.copy(errorMessage = "Connect your wallet first."))
+            }
+            return
+        }
+
+        sweepJob?.cancel()
+        sweepJob = host.lifecycleScope.launch {
+            _state.update { state ->
+                state.copy(
+                    treasurySweep = state.treasurySweep.copy(
+                        isBusy = true,
+                        busyLabel = "Locking Jupiter V2 RWA quote…",
+                        errorMessage = null,
+                        statusMessage = null,
+                    ),
+                )
+            }
+            try {
+                val usdcAtomic = parseUsdcInputToAtomic(_state.value.treasurySweep.amountUsdcInput)
+                    ?: throw IllegalStateException("Enter a valid USDC amount (at least 0.01 USDC).")
+                val outputMint = _state.value.treasurySweep.selectedMint
+                if (outputMint.isBlank()) throw IllegalStateException("Select a destination RWA asset.")
+
+                val quote = api.requestQuickBuyQuote(
+                    QuickBuyQuoteRequestDto(
+                        inputMint = ClusterConfig.MAINNET.usdcMint,
+                        outputMint = outputMint,
+                        inAmountAtomic = usdcAtomic,
+                        taker = pubkey,
+                        slippageBps = 100,
+                    ),
+                )
+                _state.update { state ->
+                    state.copy(treasurySweep = state.treasurySweep.copy(quote = quote, busyLabel = "Waiting for wallet signature…"))
+                }
+
+                val unsignedB64 = quote.unsignedTxBase64?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException(
+                        "Jupiter V2 (${quote.router ?: "router"}) returned no executable swap transaction. Ensure Mainnet USDC + SOL balance.",
+                    )
+                val unsignedBytes = Base64.getDecoder().decode(unsignedB64)
+                val signedBytes = wallet.signTransaction(host, unsignedBytes).getOrElse { err ->
+                    val code = (err as? SeekerConnectException)?.code?.name
+                    _state.update { state ->
+                        state.copy(
+                            treasurySweep = state.treasurySweep.copy(
+                                isBusy = false,
+                                busyLabel = null,
+                                errorMessage = if (code == "CANCELLED") null else (err.message ?: "Wallet signing failed."),
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                _state.update { state ->
+                    state.copy(treasurySweep = state.treasurySweep.copy(busyLabel = "Submitting RWA sweep…"))
+                }
+                val signedB64 = Base64.getEncoder().encodeToString(signedBytes)
+                val exec = api.executePosPayment(
+                    PosExecuteRequestDto(
+                        signedTxBase64 = signedB64,
+                        requestId = quote.requestId,
+                        routeMode = RouteMode.JUP_V2_EXACT_IN,
+                        cluster = ClusterConfig.MAINNET.proxyCluster,
+                    ),
+                )
+                val asset = _state.value.treasurySweep.assets.firstOrNull { it.mint == outputMint }
+                val minOut = TapSettleStateMachine.formatRawTokenAmount(quote.minOutAtomic, asset?.decimals ?: 6)
+                _state.update { state ->
+                    state.copy(
+                        treasurySweep = state.treasurySweep.copy(
+                            isBusy = false,
+                            busyLabel = null,
+                            signature = exec.signature,
+                            explorerUrl = exec.explorerUrl.ifBlank { ClusterConfig.MAINNET.explorerTxUrl(exec.signature) },
+                            statusMessage = "Treasury sweep submitted: min $minOut ${asset?.symbol ?: ""} via Jupiter V2.",
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state ->
+                    state.copy(
+                        treasurySweep = state.treasurySweep.copy(
+                            isBusy = false,
+                            busyLabel = null,
+                            errorMessage = e.message ?: "Treasury sweep failed.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun executeDevnetVaultSweep(host: ComponentActivity, cluster: ClusterConfig, connectedPubkey: String?) {
+        if (cluster != ClusterConfig.DEVNET) return
+        val pubkey = connectedPubkey ?: run {
+            _state.update { state ->
+                state.copy(treasurySweep = state.treasurySweep.copy(errorMessage = "Connect your wallet first."))
+            }
+            return
+        }
+
+        sweepJob?.cancel()
+        sweepJob = host.lifecycleScope.launch {
+            _state.update { state ->
+                state.copy(
+                    treasurySweep = state.treasurySweep.copy(
+                        isBusy = true,
+                        busyLabel = "Preparing Devnet Vault USDC transfer…",
+                        errorMessage = null,
+                        statusMessage = null,
+                    ),
+                )
+            }
+            try {
+                val usdcAtomic = parseUsdcInputToAtomic(_state.value.treasurySweep.amountUsdcInput)
+                    ?: throw IllegalStateException("Enter a valid USDC amount (at least 0.01 USDC).")
+                val vaultAddr = resolveVaultRecipient(pubkey)
+                val sweepInvoiceId = "SWEEP-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
+
+                val quote = try {
+                    api.requestPosQuote(
+                        PosQuoteRequestDto(
+                            invoiceId = sweepInvoiceId,
+                            taker = pubkey,
+                            merchantInput = vaultAddr,
+                            targetUsdcAtomic = usdcAtomic,
+                            inputMint = ClusterConfig.DEVNET.usdcMint,
+                            slippageBps = 50,
+                            cluster = ClusterConfig.DEVNET.proxyCluster,
+                        ),
+                    )
+                } catch (e: SolVeltApiException) {
+                    if (e.statusCode == 502 && SolanaPda.isValidSolanaAddress(vaultAddr)) {
+                        val blockhash = SolanaRpc(ClusterConfig.DEVNET.rpcUrl).getLatestBlockhash()
+                        val unsignedBytes = SplTokenTransferTx.buildUsdcTransfer(
+                            payerBase58 = pubkey,
+                            merchantBase58 = vaultAddr,
+                            usdcMintBase58 = ClusterConfig.DEVNET.usdcMint,
+                            amountRaw = usdcAtomic.toLong(),
+                            recentBlockhashBase58 = blockhash,
+                        )
+                        PosQuoteResponseDto(
+                            invoiceId = sweepInvoiceId,
+                            cluster = "devnet",
+                            routeMode = RouteMode.USDC_DIRECT,
+                            taker = pubkey,
+                            merchantInput = vaultAddr,
+                            merchantPubkey = vaultAddr,
+                            inputMint = ClusterConfig.DEVNET.usdcMint,
+                            outputMint = ClusterConfig.DEVNET.usdcMint,
+                            inAmountAtomic = usdcAtomic,
+                            expectedUsdcAtomic = usdcAtomic,
+                            minGuaranteedUsdcAtomic = usdcAtomic,
+                            unsignedTxBase64 = Base64.getEncoder().encodeToString(unsignedBytes),
+                        )
+                    } else {
+                        throw e
+                    }
+                }
+
+                val unsignedB64 = quote.unsignedTxBase64?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("Missing unsigned sweep transaction bytes.")
+                _state.update { state ->
+                    state.copy(treasurySweep = state.treasurySweep.copy(busyLabel = "Waiting for wallet signature…"))
+                }
+                val signedBytes = wallet.signTransaction(host, Base64.getDecoder().decode(unsignedB64)).getOrElse { err ->
+                    val code = (err as? SeekerConnectException)?.code?.name
+                    _state.update { state ->
+                        state.copy(
+                            treasurySweep = state.treasurySweep.copy(
+                                isBusy = false,
+                                busyLabel = null,
+                                errorMessage = if (code == "CANCELLED") null else (err.message ?: "Wallet signing failed."),
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                _state.update { state ->
+                    state.copy(treasurySweep = state.treasurySweep.copy(busyLabel = "Broadcasting & verifying Vault sweep…"))
+                }
+                val signedB64 = Base64.getEncoder().encodeToString(signedBytes)
+                val exec = try {
+                    api.executePosPayment(
+                        PosExecuteRequestDto(
+                            signedTxBase64 = signedB64,
+                            requestId = quote.requestId,
+                            routeMode = RouteMode.USDC_DIRECT,
+                            cluster = ClusterConfig.DEVNET.proxyCluster,
+                        ),
+                    )
+                } catch (e: SolVeltApiException) {
+                    if (e.statusCode == 502) {
+                        val sig = SolanaRpc(ClusterConfig.DEVNET.rpcUrl).sendTransaction(signedBytes)
+                        PosExecuteResponseDto(
+                            signature = sig,
+                            explorerUrl = ClusterConfig.DEVNET.explorerTxUrl(sig),
+                            routeMode = RouteMode.USDC_DIRECT,
+                            cluster = "devnet",
+                        )
+                    } else {
+                        throw e
+                    }
+                }
+
+                var verifiedDelta = usdcAtomic
+                for (attempt in 1..10) {
+                    val verify = verifyOnce(
+                        cluster = ClusterConfig.DEVNET,
+                        signature = exec.signature,
+                        merchantPubkey = quote.merchantPubkey,
+                        expectedMint = ClusterConfig.DEVNET.usdcMint,
+                        minExpectedAtomic = usdcAtomic,
+                    )
+                    if (verify.status == VerifyReceiptStatus.PAID) {
+                        verifiedDelta = verify.receivedAtomic
+                        break
+                    } else if (verify.status == VerifyReceiptStatus.FAILED || verify.status == VerifyReceiptStatus.UNDERPAID) {
+                        throw IllegalStateException("Vault sweep verification reported ${verify.status.name}.")
+                    }
+                    if (attempt < 10) delay(1_600L)
+                }
+
+                val usdcStr = TapSettleStateMachine.formatRawTokenAmount(verifiedDelta, TapSettleStateMachine.USDC_DECIMALS)
+                _state.update { state ->
+                    state.copy(
+                        treasurySweep = state.treasurySweep.copy(
+                            isBusy = false,
+                            busyLabel = null,
+                            signature = exec.signature,
+                            explorerUrl = exec.explorerUrl.ifBlank { ClusterConfig.DEVNET.explorerTxUrl(exec.signature) },
+                            statusMessage = "Verified Devnet Vault sweep: +$usdcStr USDC transferred on-chain.",
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state ->
+                    state.copy(
+                        treasurySweep = state.treasurySweep.copy(
+                            isBusy = false,
+                            busyLabel = null,
+                            errorMessage = e.message ?: "Devnet Vault sweep failed.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun requestTreasurySweepQuoteInternal(
+        cluster: ClusterConfig,
+        connectedPubkey: String?,
+    ) {
+        val snap = _state.value.treasurySweep
+        val outputMint = snap.selectedMint.takeIf { it.isNotBlank() } ?: return
+        val usdcAtomic = parseUsdcInputToAtomic(snap.amountUsdcInput) ?: run {
+            _state.update { state ->
+                state.copy(treasurySweep = state.treasurySweep.copy(errorMessage = "Enter >= 0.01 USDC to quote."))
+            }
+            return
+        }
+
+        _state.update { state ->
+            state.copy(
+                treasurySweep = state.treasurySweep.copy(
+                    isBusy = true,
+                    busyLabel = "Quoting Jupiter V2 RWA route…",
+                    errorMessage = null,
+                ),
+            )
+        }
+        try {
+            // Ensure accurate decimals from CoinGecko /onchain for non-SOL RWA destinations.
+            val currentAsset = _state.value.treasurySweep.assets.firstOrNull { it.mint == outputMint }
+            if (currentAsset != null && currentAsset.mint != SolanaPda.SOL_MINT_BASE58) {
+                val liveDecimals = runCatching { api.fetchTokenXray(outputMint).token.decimals }.getOrNull()
+                if (liveDecimals != null && liveDecimals != currentAsset.decimals) {
+                    _state.update { state ->
+                        state.copy(
+                            treasurySweep = state.treasurySweep.copy(
+                                assets = state.treasurySweep.assets.map { a ->
+                                    if (a.mint == outputMint) a.copy(decimals = liveDecimals) else a
+                                },
+                            ),
+                        )
+                    }
+                }
+            }
+
+            val quote = api.requestQuickBuyQuote(
+                QuickBuyQuoteRequestDto(
+                    inputMint = ClusterConfig.MAINNET.usdcMint,
+                    outputMint = outputMint,
+                    inAmountAtomic = usdcAtomic,
+                    taker = if (cluster == ClusterConfig.MAINNET) connectedPubkey else null,
+                    slippageBps = 100,
+                ),
+            )
+            _state.update { state ->
+                state.copy(
+                    treasurySweep = state.treasurySweep.copy(
+                        quote = quote,
+                        isBusy = false,
+                        busyLabel = null,
+                    ),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { state ->
+                state.copy(
+                    treasurySweep = state.treasurySweep.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        errorMessage = e.message ?: "Unable to fetch RWA swap quote.",
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun resolveVaultRecipient(connectedPubkey: String?): String {
+        val biz = _state.value.merchantProfile.receivingWallet.trim()
+        if (TapSettleUri.isValidMerchantInput(biz) && biz != connectedPubkey) {
+            return biz
+        }
+        return DEMO_MERCHANT_ADDRESS
+    }
+
+    private fun computeSweepUsdcInput(percent: Int, todayUsdcTotal: Double): String {
+        val base = if (todayUsdcTotal >= 1.0) todayUsdcTotal else 25.0
+        val amount = (base * percent.toDouble() / 100.0).coerceAtLeast(1.0)
+        return String.format(Locale.US, "%.2f", amount).trimEnd('0').trimEnd('.')
+    }
+
+    private fun parseUsdcInputToAtomic(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val bd = runCatching { BigDecimal(trimmed) }.getOrNull() ?: return null
+        if (bd <= BigDecimal.ZERO) return null
+        val atomic = bd.movePointRight(TapSettleStateMachine.USDC_DECIMALS)
+            .setScale(0, RoundingMode.DOWN)
+            .toBigInteger()
+        if (atomic < BigInteger.valueOf(10_000L)) return null
+        return atomic.toString()
+    }
+
+    private fun shortenBase58(value: String): String {
+        val t = value.trim()
+        if (t.length <= 12) return t
+        return "${t.take(4)}…${t.takeLast(4)}"
+    }
+
     private fun connectedPubkeyFromWallet(): String? =
         (wallet.state.value as? WalletUiState.Connected)?.pubkey
 
     private companion object {
         const val VERIFY_POLL_INTERVAL_MS = 2_000L
         const val MAX_VERIFY_ATTEMPTS = 15
+        const val PREFS_NAME = "solvelt_tapsettle_prefs"
+        const val KEY_SOUNDBOX_ENABLED = "soundbox_enabled"
     }
 }

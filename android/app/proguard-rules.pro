@@ -86,6 +86,8 @@
 -keep class com.solvelt.app.feature.pulse.RefreshPulseAction { *; }
 -keep class com.solvelt.app.feature.pulse.PulseSyncWorker { *; }
 -keep class com.solvelt.app.feature.tapsettle.nfc.SolVeltHceService { *; }
+-keep class com.solvelt.app.core.system.TapSettlePosTileService { *; }
+-keep class com.solvelt.app.core.system.LensRugXrayTileService { *; }
 
 # Keep FileProvider & VerifiedReceiptRecord serializer for PNG receipt sharing and ledger
 -keep class androidx.core.content.FileProvider { *; }

@@ -33,45 +33,47 @@ adb install -r solvelt-v1.0.0-release.apk
 
 ---
 
-## 0:20 – 0:40 · TapSettle: `₦25,000` Devnet Checkout → Simulate Tap → On-Chain `PAID` Receipt
+## 0:20 – 0:40 · TapSettle: `₦25,000` Devnet Checkout, Soundbox, Catalog/CSV & Treasury Auto-Sweep
 
 1. Stay on the **TapSettle** tab (**Merchant** mode selected by default).
-2. Confirm **`NGN`** is selected, tap **`₦25,000`** (optionally test **Tip `+10%`** / **Split `÷2`** chips and the 44dp haptic numeric keypad).
+   - Confirm **`Soundbox ON`** in the terminal header (long-press the pill to test the offline voice chime, or leave enabled for automatic post-verification speech).
+   - Toggle **`Number Keypad | Quick-Tap Menu`** to tap pre-seeded menu items (or `+ New` / tap item subtitle to edit), or tap **`₦25,000`** + **Tip `+10%`** / **Split `÷2`** chips on the keypad.
    - Verify the live CoinGecko conversion readout (`≈ $18.xx USDC`) updates immediately and shows the clickable **`Price data by CoinGecko`** chip below it.
-3. Under **Receive USDC at**, expand `Change ▾` and select **`Test Merchant`** (uses a distinct Devnet receiving address so post-minus-pre balance delta increases cleanly on a single-device emulator demo).
-4. Tap **Charge ₦25,000** (`Create Invoice`).
+2. Under **Receive USDC at**, expand `Change ▾` and select **`Test Merchant`** (uses a distinct Devnet receiving address so post-minus-pre balance delta increases cleanly on a single-device emulator demo).
+3. Tap **Charge ₦25,000** (`Create Invoice`).
    - Verify invoice status **`CREATED`**, the **`SOLVELT POS TERMINAL`** header, and ZXing **Solana Pay QR code** encoding `spl-token=4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` (Devnet USDC mint) and `memo=<invoiceId>`.
-5. Tap **`Simulate Tap Checkout`**.
+4. Tap **`Simulate Tap Checkout`**.
    - SolVelt hands the exact invoice payload directly into **Buyer** mode.
-6. Under Buyer payment tokens, pick **`SOL (Devnet)`** (or **`USDC (Devnet)`** if funded) and review the transparent quote card:
+5. Under Buyer payment tokens, pick **`SOL (Devnet)`** (or **`USDC (Devnet)`** if funded) and review the transparent quote card:
    - Status **`QUOTED`**, fiat bill + target USDC, exact buyer pay amount, **Guaranteed Minimum Merchant Receipt**, and router badge (`SOL_DIRECT_DEVNET` / `USDC_DIRECT`).
-7. Tap **`Sign & Pay`** and approve the transaction inside **Fake Wallet**.
-8. Watch the payment state machine advance **`SIGNED → SUBMITTED → CONFIRMED → PAID`** cleanly via `/v1/pos/verify-receipt`:
-   - Confirm the **`VerifiedPaidCelebration`** particle animation, exact confirmed balance delta received by the merchant, **`Share Verified Receipt PNG`** (1080×1350 card with Explorer QR), clickable **Solana Explorer (Devnet)** link, and persistent entry inside the **Verified Receipts Ledger** with today's sales summary.
+6. Tap **`Sign & Pay`** and approve the transaction inside **Fake Wallet**.
+7. Watch the payment state machine advance **`SIGNED → SUBMITTED → CONFIRMED → PAID`** cleanly via `/v1/pos/verify-receipt`:
+   - Hearing confirmation: Android **`TapSettleSoundbox`** plays the chime and announces verified fiat + USDC strictly after on-chain confirmation.
+   - Confirm **`VerifiedPaidCelebration`**, exact confirmed balance delta, **`Share Verified Receipt PNG`** (1080×1350 card with Explorer QR), and open the **Verified Receipts Ledger** (`Ledger`) to test **`Export CSV`** (accountant RFC-4180 ledger share).
+8. Tap **`Sweep Shift`** (in the daily register strip) or **`Sweep RWA`** (inside the ledger) to inspect **Shift-Close Treasury Auto-Sweep**:
+   - Pick `XAUT`, `NVDAx`, `SPYx`, or `SOL` → inspect the live Mainnet Jupiter V2 quote (`min out` + CoinGecko attribution), tap **`Switch to Mainnet`** if needed, or execute a real signed **Devnet SPL USDC Vault** sweep on Sandbox.
 
 ---
 
-## 0:40 – 0:50 · LensRug: Live Solana RWAs, `NVDAx` Sparkline & High-Risk Token (`GTAVI`)
+## 0:40 – 0:50 · LensRug: Live Solana RWAs, Interactive Forensic OHLCV & `GTAVI`/`BONK` Anomalies
 
 1. Switch to the **LensRug** bottom navigation tab.
 2. Browse the **Live Verified Solana RWAs** horizontal discovery strip (powered by `GET /v1/rwas/solana`), or tap **`NVDAx · Verified RWA`** (`Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh`).
    - Confirm **`VERIFIED RWA`** verdict pill + **Animated 240° Risk Arc Gauge** + tactile haptic pulse.
-   - Confirm **`Verified RWA Issuer: xStocks`** badge, plain-English **Authority Explainer**, live **24h Top Pool OHLCV Sparkline** (`▲`/`▼` % change), and segmented **Top-10 Holder Concentration Bar**.
-   - Scroll inside the card to inspect the 100 bps slippage-capped **Quick Buy via Jupiter V2** preview (`GET /v1/token/{mint}/xray` + `POST /v1/swap/quote`) and the **`On-chain data provided by GeckoTerminal`** chip underneath.
-3. Next, tap **`GTAVI · High Risk`** (`5qPbSaTb4FQCT7dMyRUW2K3PRsN1XRxoRGz2sRCHGvq9`).
-   - Confirm **`DANGER`** verdict, high-risk indicators (low pool liquidity, holder concentration bar, low GT score), and explicit disclaimer (*"Live on-chain risk indicators — verify before trading"*).
+   - Confirm **`Verified RWA Issuer: xStocks`** badge, plain-English **Authority Explainer**, and the **Interactive Native Compose Forensic OHLCV Chart** (`24H` / `7D` + `Candles` / `Area` toggles; drag horizontally across candles for haptic crosshair + live OHLCV/Volume HUD).
+   - Scroll inside the card to inspect the segmented **Top-10 Holder Concentration Bar**, 100 bps slippage-capped **Quick Buy via Jupiter V2** preview (`GET /v1/token/{mint}/xray` + `POST /v1/swap/quote`), and **`On-chain data provided by GeckoTerminal`** chip underneath.
+3. Next, tap **`GTAVI · High Risk`** (`5qPbSaTb4FQCT7dMyRUW2K3PRsN1XRxoRGz2sRCHGvq9`) or **`BONK`** (`DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263`).
+   - Confirm **`DANGER`** / risk pillars, anomalous wash-trade diamond markers directly on the OHLCV candles, and explicit disclaimer (*"Live on-chain risk indicators — verify before trading"*).
 4. *(Optional)* Share any Pump.fun / DexScreener / GeckoTerminal URL or token screenshot via Android **Share Sheet → SolVelt** to verify `ACTION_SEND` OCR/URL extraction opens LensRug directly.
 
 ---
 
-## 0:50 – 1:00 · Pulse Hub & Pin `SolVelt Pulse` Glance Widget
+## 0:50 – 1:00 · Pulse Hub, Glance Widget & Seeker OS Quick-Launch
 
 1. Switch to the **Pulse** bottom navigation tab.
    - Confirm primary `.skr` handle (or shortened pubkey), honest **read-only Seeker Genesis Token (`SGT`)** check status, Mainnet portfolio USD balance, **Portfolio Allocation Bar**, clickable **Holdings Breakdown**, Realized & Unrealized PnL cards (or crisp empty-wallet notice if fresh Devnet key), **Live Solana Tokenized Stocks & RWAs** table, **Top Crypto Mover**, **Top RWA / Stock Mover**, 1-line CoinGecko **`/insights`** catalyst, and **`Price data by CoinGecko`** chip below portfolio metrics.
-2. Tap **`Sync Widget`** once, then navigate to the Android Home Screen.
-3. Long-press wallpaper → **Widgets** → **SolVelt** → drag **`SolVelt Pulse`** (`4×2` Glance 1.2.0 widget) onto the home screen.
-4. On the widget, verify:
-   - Custom adaptive **SolVelt** launcher icon, live balance / PnL row with **`▲`/`▼`** directional arrows, **`Refresh`** button (`RefreshPulseAction`), clickable mover chips launching `solvelt://rebalance?mint=<mint>` into LensRug, **`Updated HH:mm`** status, and clickable **`Data by CoinGecko`** footer link.
+2. Open the **Settings** tab → scroll to **Seeker OS Quick-Launch** → tap **`Add POS Tile`** and **`Add X-Ray Tile`** to pin Android Quick Settings tiles (`solvelt://pos`, `solvelt://xray`), and long-press the SolVelt app icon on the launcher to test all 4 static shortcuts (`Charge POS`, `Scan & Pay`, `Token X-Ray`, `Pulse Hub`).
+3. Tap **`Sync Widget`** in Pulse, then navigate to the Android Home Screen → **Widgets** → **SolVelt** → drag **`SolVelt Pulse`** (`4×2` Glance 1.2.0 widget) onto the home screen and confirm live deltas + **`Data by CoinGecko`** footer link.
 
 ---
 

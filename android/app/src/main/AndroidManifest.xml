@@ -85,6 +85,10 @@
 
                 <data android:mimeType="image/*" />
             </intent-filter>
+
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <service
@@ -98,6 +102,28 @@
             <meta-data
                 android:name="android.nfc.cardemulation.host_apdu_service"
                 android:resource="@xml/apduservice" />
+        </service>
+
+        <service
+            android:name=".core.system.TapSettlePosTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_pos"
+            android:label="@string/tile_pos_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".core.system.LensRugXrayTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_xray"
+            android:label="@string/tile_xray_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
 
         <receiver
