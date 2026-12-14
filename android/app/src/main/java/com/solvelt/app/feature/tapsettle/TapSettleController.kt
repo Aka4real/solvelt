@@ -50,8 +50,18 @@ class TapSettleController(
     private val api: SolVeltApiClient,
     private val scope: CoroutineScope,
     nfcAvailable: Boolean = false,
+    appContext: android.content.Context? = null,
+    private val receiptStore: TapSettleReceiptStore? = appContext?.let(::TapSettleReceiptStore),
 ) {
-    private val _state = MutableStateFlow(TapSettleUiState(nfcAvailable = nfcAvailable))
+    private val initialReceiptSummary = receiptStore?.todayVerifiedSummary()
+    private val _state = MutableStateFlow(
+        TapSettleUiState(
+            nfcAvailable = nfcAvailable,
+            receiptHistory = receiptStore?.records?.value.orEmpty(),
+            todayVerifiedCount = initialReceiptSummary?.count ?: 0,
+            todayVerifiedUsdcTotal = initialReceiptSummary?.totalUsdcEquivalent ?: 0.0,
+        ),
+    )
     val state: StateFlow<TapSettleUiState> = _state.asStateFlow()
 
     private var activeJob: Job? = null
@@ -147,6 +157,29 @@ class TapSettleController(
 
     fun selectPresetAmount(amount: Long) {
         _state.update { it.copy(amountInput = amount.toString(), errorMessage = null) }
+    }
+
+    fun selectTipPercent(tipPercent: Int) {
+        _state.update {
+            it.copy(tipPercent = tipPercent.coerceIn(0, 100), errorMessage = null)
+        }
+    }
+
+    fun selectSplitCount(splitCount: Int) {
+        _state.update {
+            it.copy(splitCount = splitCount.coerceIn(1, 16), errorMessage = null)
+        }
+    }
+
+    fun clearReceiptHistory() {
+        receiptStore?.clearAll()
+        _state.update {
+            it.copy(
+                receiptHistory = emptyList(),
+                todayVerifiedCount = 0,
+                todayVerifiedUsdcTotal = 0.0,
+            )
+        }
     }
 
     fun selectMerchantMode(mode: MerchantTargetMode) {
@@ -516,7 +549,12 @@ class TapSettleController(
             return null
         }
 
-        val targetAtomic = TapSettleStateMachine.computeIndicativeUsdcRaw(fiatAmount, usdcRate)
+        val effectiveFiatAmount = TapSettleStateMachine.computeTippedSplitFiatAmount(
+            baseFiatAmount = fiatAmount,
+            tipPercent = snap.tipPercent,
+            splitCount = snap.splitCount,
+        )
+        val targetAtomic = TapSettleStateMachine.computeIndicativeUsdcRaw(effectiveFiatAmount, usdcRate)
         val displayUsdc = TapSettleStateMachine.formatRawTokenAmount(targetAtomic.toString())
         val invoiceId = "SV-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
         val isSkr = TapSettleUri.isValidSkrDomain(merchantInput)
@@ -539,8 +577,10 @@ class TapSettleController(
             skrDomain = if (isSkr) normalizedInput else null,
             merchantLabel = merchantLabel,
             fiatCurrency = snap.currency,
-            fiatAmount = fiatAmount,
-            fiatDisplay = TapSettleStateMachine.formatFiatAmount(snap.currency, fiatAmount),
+            fiatAmount = effectiveFiatAmount,
+            fiatDisplay = TapSettleStateMachine.formatFiatAmount(snap.currency, effectiveFiatAmount),
+            tipPercent = snap.tipPercent,
+            splitCount = snap.splitCount,
             targetUsdcDisplay = displayUsdc,
             targetUsdcAtomic = targetAtomic.toString(),
             usdcRateAtCreation = usdcRate,
@@ -1029,6 +1069,13 @@ class TapSettleController(
                         )
                         NdefInvoiceStore.clear()
                         _state.update { it.copy(invoice = paid, nfcBroadcastActive = false) }
+                        persistPaidInvoice(
+                            paid = paid,
+                            cluster = cluster,
+                            expectedMint = expectedMint,
+                            receivedAtomic = verify.receivedAtomic,
+                            slot = verify.slot,
+                        )
                         return
                     } else {
                         val underpaid = TapSettleStateMachine.transition(current, PaymentStage.UNDERPAID).copy(
@@ -1130,6 +1177,57 @@ class TapSettleController(
         } else {
             val usdc = TapSettleStateMachine.formatRawTokenAmount(receivedAtomic, TapSettleStateMachine.USDC_DECIMALS)
             "Verified on-chain: merchant received +$usdc USDC."
+        }
+    }
+
+    private fun persistPaidInvoice(
+        paid: TapSettleInvoice,
+        cluster: ClusterConfig,
+        expectedMint: String,
+        receivedAtomic: String,
+        slot: Long?,
+    ) {
+        val store = receiptStore ?: return
+        val merchantPubkey = paid.effectiveMerchantPubkey ?: paid.merchantInput
+        val isSol = expectedMint == SolanaPda.SOL_MINT_BASE58
+        val formattedReceived = if (isSol) {
+            "+${TapSettleStateMachine.formatRawTokenAmount(receivedAtomic, 9)} SOL"
+        } else {
+            "+${TapSettleStateMachine.formatRawTokenAmount(receivedAtomic, TapSettleStateMachine.USDC_DECIMALS)} USDC"
+        }
+        val usdcEquiv = if (isSol) {
+            paid.targetUsdcDisplay.toDoubleOrNull() ?: 0.0
+        } else {
+            TapSettleStateMachine.formatRawTokenAmount(receivedAtomic, TapSettleStateMachine.USDC_DECIMALS)
+                .toDoubleOrNull()
+                ?: (paid.targetUsdcDisplay.toDoubleOrNull() ?: 0.0)
+        }
+        store.recordVerifiedPayment(
+            VerifiedReceiptRecord(
+                invoiceId = paid.invoiceId,
+                cluster = cluster.proxyCluster,
+                fiatDisplay = paid.fiatDisplay.orEmpty(),
+                receivedDisplay = formattedReceived,
+                receivedUsdcEquivalent = usdcEquiv,
+                settlementSymbol = if (isSol) "SOL" else "USDC",
+                receivedAtomic = receivedAtomic,
+                merchantLabel = paid.merchantLabel,
+                merchantPubkey = merchantPubkey,
+                signature = paid.signature.orEmpty(),
+                explorerUrl = paid.explorerUrl ?: cluster.explorerTxUrl(paid.signature.orEmpty()),
+                slot = slot,
+                tipPercent = paid.tipPercent,
+                splitCount = paid.splitCount,
+                verifiedAtEpochMs = System.currentTimeMillis(),
+            ),
+        )
+        val summary = store.todayVerifiedSummary()
+        _state.update {
+            it.copy(
+                receiptHistory = store.records.value,
+                todayVerifiedCount = summary.count,
+                todayVerifiedUsdcTotal = summary.totalUsdcEquivalent,
+            )
         }
     }
 

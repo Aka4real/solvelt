@@ -1,6 +1,7 @@
 package com.solvelt.app.feature.pulse
 
 import com.solvelt.app.core.network.CatalystInsightDto
+import com.solvelt.app.core.network.SolanaRwaMarketItemDto
 import com.solvelt.app.core.network.TopCryptoMoverDto
 import com.solvelt.app.core.network.TopRwaMoverDto
 import com.solvelt.app.core.network.WalletPulseResponseDto
@@ -25,6 +26,8 @@ data class PulseUiState(
     val errorKind: PulseErrorKind = PulseErrorKind.NONE,
     val errorMessage: String? = null,
     val lastSyncedAt: String? = null,
+    val rwaMarkets: List<SolanaRwaMarketItemDto> = emptyList(),
+    val rwaMarketsLoading: Boolean = false,
 ) {
     val effectiveHandle: String
         get() = PulseFormatter.displayHandle(

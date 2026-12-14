@@ -1,6 +1,10 @@
 import { Hono } from "hono";
 import { ATTRIBUTION, isValidBase58Address } from "../constants.js";
-import { fetchTokenXrayInputs, lookupRwaBySymbolOrMint } from "../services/coingecko.js";
+import {
+  fetchPoolOhlcvSparkline24h,
+  fetchTokenXrayInputs,
+  lookupRwaBySymbolOrMint,
+} from "../services/coingecko.js";
 import type { Env } from "../types.js";
 
 export const xrayRoutes = new Hono<{ Bindings: Env }>();
@@ -29,7 +33,7 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
     return c.json({ error: "Invalid Solana token mint address" }, 400);
   }
 
-  const cacheKey = `xray:solana:v2:${mint}`;
+  const cacheKey = `xray:solana:v3:${mint}`;
   try {
     const cached = await c.env.SOLVELT_KV?.get<Record<string, unknown>>(cacheKey, "json");
     if (cached && cached.mint === mint) {
@@ -72,8 +76,25 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
   const top10Pct = parseFiniteNumber(infoAttrs?.holders?.distribution_percentage?.top_10);
   const isNsfw = infoAttrs?.is_nsfw === true;
 
-  // Read unique_traders from top pools included in tokenData.
+  // Read unique_traders from top pools included in tokenData and fetch 24h OHLCV sparkline.
   const pools = raw.tokenData?.included ?? [];
+  let topPoolAddress: string | null = null;
+  let topPoolReserveUsd = -1;
+  for (const pool of pools) {
+    const rawId = typeof pool.id === "string" ? pool.id : "";
+    const candidateAddr =
+      pool.attributes?.address?.trim() ||
+      (rawId.startsWith("solana_") ? rawId.slice("solana_".length) : "");
+    if (!candidateAddr) continue;
+    const reserveUsd = parseFiniteNumber(pool.attributes?.reserve_in_usd) ?? 0;
+    if (reserveUsd > topPoolReserveUsd) {
+      topPoolReserveUsd = reserveUsd;
+      topPoolAddress = candidateAddr;
+    }
+  }
+  const sparkline = topPoolAddress
+    ? await fetchPoolOhlcvSparkline24h(c.env, topPoolAddress, mint)
+    : null;
   let maxPoolUniqueTraders24h: number | null = null;
   let sumUniqueTraders24h = 0;
   let sawPoolUniqueTraders = false;
@@ -246,6 +267,9 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
       totalReserveInUsd: dataAttrs?.total_reserve_in_usd ?? null,
       uniqueTraders24hTopPool: maxPoolUniqueTraders24h,
       uniqueTraders24hTopPoolsSum: sawPoolUniqueTraders ? sumUniqueTraders24h : null,
+      topPoolAddress,
+      priceChange24hPct: sparkline?.priceChange24hPct ?? null,
+      sparkline24h: sparkline?.prices ?? [],
     },
     security: {
       mintAuthority: mintAuthorityRaw,

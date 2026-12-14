@@ -1237,4 +1237,207 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
     expect(execJson.unsignedTxBase64).toBe("AQABQuickBuyTx==");
     expect(execJson.requestId).toBe("req-swap-1");
   });
+
+  it("includes top-liquidity 24h OHLCV sparkline in /v1/token/:mint/xray with token orientation", async () => {
+    const env = makeEnv();
+    const LOW_LIQ_POOL = "7LowLiquidityPool111111111111111111111111111111";
+    const TOP_LIQ_POOL = "9TopLiquidityPool111111111111111111111111111111";
+
+    await env.SOLVELT_KV.put(
+      "rwa:solana-whitelist:v2",
+      JSON.stringify({
+        updatedAt: "2026-12-14T00:00:00.000Z",
+        byMint: {
+          [NVDAX_MINT]: {
+            mint: NVDAX_MINT,
+            coinId: "nvidia-xstock",
+            symbol: "NVDAx",
+            name: "NVIDIA xStock",
+            rwaId: "nvidia",
+            rwaSymbol: "NVDA",
+            rwaName: "NVIDIA",
+            assetType: "stock",
+            issuerId: "backed",
+            issuerName: "Backed Finance",
+          },
+        },
+        bySymbol: {},
+      }),
+    );
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      expect(url).not.toContain("no_honeypot");
+
+      if (url.includes(`/tokens/${NVDAX_MINT}/info`)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                name: "NVIDIA xStock",
+                symbol: "NVDAx",
+                mint_authority: "yes",
+                freeze_authority: "yes",
+                gt_score: 82,
+                gt_verified: true,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tokens/${NVDAX_MINT}?include=top_pools`)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                name: "NVIDIA xStock",
+                symbol: "NVDAx",
+                price_usd: "150.00",
+                total_reserve_in_usd: "4200000",
+              },
+            },
+            included: [
+              {
+                id: `solana_${LOW_LIQ_POOL}`,
+                attributes: {
+                  address: LOW_LIQ_POOL,
+                  reserve_in_usd: "50000",
+                  transactions: { h24: { unique_traders: 45 } },
+                },
+              },
+              {
+                id: `solana_${TOP_LIQ_POOL}`,
+                attributes: {
+                  address: TOP_LIQ_POOL,
+                  reserve_in_usd: "4150000",
+                  transactions: { h24: { unique_traders: 520 } },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tokens/${NVDAX_MINT}/top_holders`)) {
+        return new Response(JSON.stringify({ data: { attributes: { holders: [] } } }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${NVDAX_MINT}/trades`)) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      if (url.includes(`/pools/${TOP_LIQ_POOL}/ohlcv/hour`)) {
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get("aggregate")).toBe("1");
+        expect(parsed.searchParams.get("limit")).toBe("24");
+        expect(parsed.searchParams.get("currency")).toBe("usd");
+        expect(parsed.searchParams.get("token")).toBe(NVDAX_MINT);
+        expect(parsed.searchParams.get("include_empty_intervals")).toBe("true");
+        // Deliberately unsorted timestamps + one invalid zero row to verify sorting/filtering.
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                ohlcv_list: [
+                  [1797157200, 145, 152, 144, 150.0, 9000],
+                  [1797150000, 120, 125, 119, 120.0, 4000],
+                  [1797153600, 120, 136, 120, 135.0, 7000],
+                  [1797146400, 0, 0, 0, 0, 0],
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected call: ${url}`);
+    }) as typeof fetch;
+
+    const res = await app.request(`/v1/token/${NVDAX_MINT}/xray`, {}, env);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      verdict: string;
+      market: {
+        topPoolAddress: string | null;
+        priceChange24hPct: number | null;
+        sparkline24h: number[];
+      };
+    };
+    expect(json.verdict).toBe("VERIFIED_RWA");
+    expect(json.market.topPoolAddress).toBe(TOP_LIQ_POOL);
+    expect(json.market.sparkline24h).toEqual([120, 135, 150]);
+    expect(json.market.priceChange24hPct).toBe(25);
+  });
+
+  it("serves priority-sorted Solana RWA markets via GET /v1/rwas/solana with 300s KV cache", async () => {
+    const env = makeEnv();
+    await env.SOLVELT_KV.put(
+      "rwa:solana-whitelist:v2",
+      JSON.stringify({
+        updatedAt: "2026-12-14T00:00:00.000Z",
+        byMint: {
+          [MEME_MINT]: {
+            mint: MEME_MINT,
+            coinId: "other-rwa",
+            symbol: "ZZZ",
+            name: "Other Asset",
+            rwaId: "zzz",
+            rwaSymbol: "ZZZ",
+            rwaName: "Other Asset",
+            assetType: "treasury",
+            issuerId: "ondo",
+            issuerName: "Ondo",
+          },
+          [NVDAX_MINT]: {
+            mint: NVDAX_MINT,
+            coinId: "nvidia-xstock",
+            symbol: "NVDAx",
+            name: "NVIDIA xStock",
+            rwaId: "nvidia",
+            rwaSymbol: "NVDA",
+            rwaName: "NVIDIA",
+            assetType: "stock",
+            issuerId: "backed",
+            issuerName: "Backed Finance",
+          },
+        },
+        bySymbol: {},
+      }),
+    );
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      expect(url).toContain("/simple/price?");
+      return new Response(
+        JSON.stringify({
+          "nvidia-xstock": { usd: 148.4, usd_24h_change: 3.456 },
+          "other-rwa": { usd: 101.2, usd_24h_change: -0.25 },
+        }),
+        { status: 200 },
+      );
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const res1 = await app.request("/v1/rwas/solana", {}, env);
+    expect(res1.status).toBe(200);
+    const json1 = (await res1.json()) as {
+      cached: boolean;
+      count: number;
+      attribution: { provider: string };
+      items: Array<{ symbol: string; priceUsd: number | null; priceChange24hPct: number | null }>;
+    };
+    expect(json1.cached).toBe(false);
+    expect(json1.count).toBe(2);
+    expect(json1.attribution.provider).toBe("coingecko");
+    expect(json1.items[0].symbol).toBe("NVDAx");
+    expect(json1.items[0].priceUsd).toBe(148.4);
+    expect(json1.items[0].priceChange24hPct).toBe(3.46);
+    expect(json1.items[1].symbol).toBe("ZZZ");
+
+    const res2 = await app.request("/v1/rwas/solana", {}, env);
+    expect(res2.status).toBe(200);
+    const json2 = (await res2.json()) as { cached: boolean; count: number };
+    expect(json2.cached).toBe(true);
+    expect(json2.count).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

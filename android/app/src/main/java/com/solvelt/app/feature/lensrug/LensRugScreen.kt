@@ -8,25 +8,35 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.network.SolanaRwaMarketItemDto
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
+import com.solvelt.app.core.ui.ShimmerPlaceholder
 import com.solvelt.app.core.wallet.WalletUiState
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -100,31 +110,15 @@ fun LensRugScreen(
             }
         }
 
+        LiveVerifiedRwasStrip(
+            rwaMarkets = uiState.rwaMarkets,
+            loading = uiState.rwaMarketsLoading,
+            activeMint = uiState.activeMint,
+            onInspectMint = onInspectMint,
+        )
+
         if (uiState.xrayLoading) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    LoadingIndicator(modifier = Modifier.size(28.dp))
-                    Column {
-                        Text("Running Forensic X-Ray…", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "Checking CoinGecko RWA whitelist, authorities, holders & anomalous trades",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            LensRugShimmerCard()
         }
 
         val xray = uiState.xrayResult
@@ -146,6 +140,198 @@ fun LensRugScreen(
             )
         } else if (!uiState.xrayLoading) {
             CoinGeckoAttributionChip(isOnchainDex = true)
+        }
+    }
+}
+
+@Composable
+private fun LiveVerifiedRwasStrip(
+    rwaMarkets: List<SolanaRwaMarketItemDto>,
+    loading: Boolean,
+    activeMint: String?,
+    onInspectMint: (mint: String, sourceLabel: String) -> Unit,
+) {
+    if (!loading && rwaMarkets.isEmpty()) return
+
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Live Verified Solana RWAs",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "CoinGecko Whitelist",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
+
+        if (loading && rwaMarkets.isEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                repeat(3) {
+                    ShimmerPlaceholder(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(74.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                }
+            }
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(rwaMarkets, key = { it.mint }) { item ->
+                    val selected = activeMint == item.mint
+                    val displaySymbol = item.symbol.ifBlank { item.rwaSymbol }.uppercase(Locale.US)
+                    val priceText = item.priceUsd?.let {
+                        String.format(Locale.US, "$%.2f", it)
+                    } ?: "Live RWA"
+                    val pct = item.priceChange24hPct
+                    val isUp = (pct ?: 0.0) >= 0.0
+                    val deltaColor = if (isUp) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
+
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onInspectMint(item.mint, "RWA Market ($displaySymbol)")
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(150.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = displaySymbol,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (pct != null) {
+                                    val arrow = if (isUp) "▲" else "▼"
+                                    Text(
+                                        text = "$arrow ${String.format(Locale.US, "%+.2f%%", pct)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = deltaColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = priceText,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = item.issuerName.ifBlank { "Verified Issuer" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LensRugShimmerCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ShimmerPlaceholder(
+                        modifier = Modifier
+                            .width(150.dp)
+                            .height(22.dp),
+                        shape = RoundedCornerShape(8.dp),
+                    )
+                    ShimmerPlaceholder(
+                        modifier = Modifier
+                            .width(100.dp)
+                            .height(14.dp),
+                        shape = RoundedCornerShape(6.dp),
+                    )
+                }
+                ShimmerPlaceholder(
+                    modifier = Modifier.size(84.dp),
+                    shape = RoundedCornerShape(42.dp),
+                )
+            }
+            ShimmerPlaceholder(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(84.dp),
+                shape = RoundedCornerShape(14.dp),
+            )
+            ShimmerPlaceholder(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+            )
+            Text(
+                text = "Analyzing CoinGecko RWA whitelist, authorities, OHLCV & anomalous trades…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

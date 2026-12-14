@@ -1,0 +1,131 @@
+package com.solvelt.app.feature.tapsettle
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.Calendar
+import java.util.TimeZone
+
+@Serializable
+data class VerifiedReceiptRecord(
+    val invoiceId: String,
+    val cluster: String,
+    val fiatDisplay: String = "",
+    val receivedDisplay: String,
+    val receivedUsdcEquivalent: Double = 0.0,
+    val settlementSymbol: String = "USDC",
+    val receivedAtomic: String,
+    val merchantLabel: String,
+    val merchantPubkey: String,
+    val signature: String,
+    val explorerUrl: String,
+    val slot: Long? = null,
+    val tipPercent: Int = 0,
+    val splitCount: Int = 1,
+    val verifiedAtEpochMs: Long,
+)
+
+data class TodayVerifiedSummary(
+    val count: Int = 0,
+    val totalUsdcEquivalent: Double = 0.0,
+)
+
+interface ReceiptPersistence {
+    fun loadRaw(): String?
+    fun saveRaw(serialized: String)
+}
+
+class InMemoryReceiptPersistence(initialRaw: String? = null) : ReceiptPersistence {
+    private var payload: String? = initialRaw
+    override fun loadRaw(): String? = payload
+    override fun saveRaw(serialized: String) {
+        payload = serialized
+    }
+}
+
+class SharedPrefsReceiptPersistence(context: Context) : ReceiptPersistence {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun loadRaw(): String? = prefs.getString(KEY_RECORDS, null)
+
+    override fun saveRaw(serialized: String) {
+        prefs.edit().putString(KEY_RECORDS, serialized).apply()
+    }
+
+    private companion object {
+        const val PREFS_NAME = "solvelt_tapsettle_receipts"
+        const val KEY_RECORDS = "verified_receipts_v1"
+    }
+}
+
+class TapSettleReceiptStore(
+    private val persistence: ReceiptPersistence,
+    private val maxEntries: Int = 50,
+) {
+    constructor(context: Context) : this(SharedPrefsReceiptPersistence(context))
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val _records = MutableStateFlow(readInitial())
+    val records: StateFlow<List<VerifiedReceiptRecord>> = _records.asStateFlow()
+
+    fun recordVerifiedPayment(record: VerifiedReceiptRecord) {
+        if (record.signature.isBlank()) return
+        val filtered = _records.value.filterNot {
+            it.signature == record.signature ||
+                (it.invoiceId == record.invoiceId && it.signature == record.signature)
+        }
+        val next = (listOf(record) + filtered).take(maxEntries.coerceAtLeast(1))
+        _records.value = next
+        runCatching { persistence.saveRaw(json.encodeToString(next)) }
+    }
+
+    fun clearAll() {
+        _records.value = emptyList()
+        runCatching { persistence.saveRaw("[]") }
+    }
+
+    fun todayVerifiedSummary(
+        nowEpochMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): TodayVerifiedSummary = summarizeForDay(_records.value, nowEpochMs, timeZone)
+
+    private fun readInitial(): List<VerifiedReceiptRecord> {
+        val raw = persistence.loadRaw()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return runCatching {
+            json.decodeFromString<List<VerifiedReceiptRecord>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        fun summarizeForDay(
+            records: List<VerifiedReceiptRecord>,
+            nowEpochMs: Long = System.currentTimeMillis(),
+            timeZone: TimeZone = TimeZone.getDefault(),
+        ): TodayVerifiedSummary {
+            val cal = Calendar.getInstance(timeZone).apply {
+                timeInMillis = nowEpochMs
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val startOfDayMs = cal.timeInMillis
+            val endOfDayMs = startOfDayMs + 24L * 60L * 60L * 1000L
+            val todays = records.filter {
+                it.verifiedAtEpochMs in startOfDayMs until endOfDayMs
+            }
+            return TodayVerifiedSummary(
+                count = todays.size,
+                totalUsdcEquivalent = todays.sumOf { it.receivedUsdcEquivalent.coerceAtLeast(0.0) },
+            )
+        }
+    }
+}

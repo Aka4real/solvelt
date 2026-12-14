@@ -211,8 +211,13 @@ private fun PulseWidgetRoot(
                     totalPnl >= 0.0 -> GlanceSuccessText
                     else -> GlanceTheme.colors.error
                 }
+                val pnlArrow = when {
+                    totalPnl == null -> ""
+                    totalPnl >= 0.0 -> "▲ "
+                    else -> "▼ "
+                }
                 Text(
-                    text = if (totalPnl != null) "PnL ${PulseFormatter.formatSignedUsd(totalPnl)}" else "PnL —",
+                    text = if (totalPnl != null) "${pnlArrow}PnL ${PulseFormatter.formatSignedUsd(totalPnl)}" else "PnL —",
                     style = TextStyle(
                         color = pnlColor,
                         fontSize = 12.sp,
@@ -253,13 +258,14 @@ private fun PulseWidgetRoot(
 
         Spacer(GlanceModifier.height(6.dp))
 
-        // Footer row: sync status + required visible hyperlinked "Data by CoinGecko"
+        // Footer row: sync status + Updated HH:mm + required visible hyperlinked "Data by CoinGecko"
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val updatedTag = formatWidgetUpdatedTime(snapshot.updatedAtIso)
             val statusText = snapshot.lastError?.takeIf { it.isNotBlank() }
-                ?: "Tap mover for LensRug"
+                ?: "$updatedTag · Tap mover"
             Text(
                 text = statusText,
                 style = TextStyle(
@@ -287,6 +293,15 @@ private fun PulseWidgetRoot(
     }
 }
 
+private fun formatWidgetUpdatedTime(iso: String?): String {
+    if (iso.isNullOrBlank()) return "Ready"
+    return runCatching {
+        val instant = java.time.Instant.parse(iso.trim())
+        val formatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+        "Updated ${formatter.format(java.util.Date.from(instant))}"
+    }.getOrElse { "Synced" }
+}
+
 @Composable
 private fun MoverChip(
     title: String,
@@ -305,6 +320,11 @@ private fun MoverChip(
         changePct == null -> GlanceTheme.colors.onSurfaceVariant
         changePct >= 0.0 -> GlanceSuccessText
         else -> GlanceTheme.colors.error
+    }
+    val pctArrow = when {
+        changePct == null -> ""
+        changePct >= 0.0 -> "▲ "
+        else -> "▼ "
     }
 
     Column(
@@ -338,7 +358,7 @@ private fun MoverChip(
                 maxLines = 1,
             )
             Text(
-                text = PulseFormatter.formatSignedPct(changePct),
+                text = "$pctArrow${PulseFormatter.formatSignedPct(changePct)}",
                 style = TextStyle(
                     color = pctColor,
                     fontSize = 11.sp,

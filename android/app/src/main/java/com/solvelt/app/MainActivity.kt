@@ -69,6 +69,9 @@ class MainActivity : ComponentActivity() {
                         onRetryVerify = viewModel::retryTapSettleVerify,
                         onResetInvoice = viewModel::resetTapSettleInvoice,
                         onDismissError = viewModel::dismissTapSettleError,
+                        onSelectTipPercent = viewModel::selectTapSettleTipPercent,
+                        onSelectSplitCount = viewModel::selectTapSettleSplitCount,
+                        onClearReceiptHistory = viewModel::clearTapSettleReceipts,
                     ),
                     lensRug = lensRug,
                     lensRugCallbacks = LensRugCallbacks(

@@ -41,6 +41,10 @@ class LensRugController(
     private var quickBuyJob: Job? = null
 
     init {
+        refreshRwaMarkets()
+    }
+
+    init {
         // Clear pending swap state if user switches between Devnet Sandbox and Mainnet.
         wallet.cluster
             .drop(1)
@@ -303,6 +307,20 @@ class LensRugController(
                         quickBuyError = e.message ?: "Quick Buy quote failed.",
                     )
                 }
+            }
+        }
+    }
+
+    fun refreshRwaMarkets() {
+        scope.launch {
+            _state.update { it.copy(rwaMarketsLoading = true) }
+            try {
+                val res = api.fetchSolanaRwaMarkets()
+                _state.update { it.copy(rwaMarkets = res.items, rwaMarketsLoading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.update { it.copy(rwaMarketsLoading = false) }
             }
         }
     }

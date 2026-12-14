@@ -145,4 +145,22 @@ object TapSettleStateMachine {
             else -> current
         }
     }
+
+    /**
+     * Fixed-point calculation for POS tip percentage and equal check splitting.
+     */
+    fun computeTippedSplitFiatAmount(
+        baseFiatAmount: Double,
+        tipPercent: Int,
+        splitCount: Int,
+    ): Double {
+        if (!baseFiatAmount.isFinite() || baseFiatAmount <= 0.0) return 0.0
+        val safeTip = tipPercent.coerceIn(0, 100)
+        val safeSplit = splitCount.coerceIn(1, 16)
+        if (safeTip == 0 && safeSplit == 1) return baseFiatAmount
+        return BigDecimal.valueOf(baseFiatAmount)
+            .multiply(BigDecimal.valueOf(100L + safeTip))
+            .divide(BigDecimal.valueOf(100L * safeSplit), 8, RoundingMode.HALF_UP)
+            .toDouble()
+    }
 }

@@ -118,6 +118,9 @@ data class TapSettleCallbacks(
     val onRetryVerify: () -> Unit = {},
     val onResetInvoice: () -> Unit = {},
     val onDismissError: () -> Unit = {},
+    val onSelectTipPercent: (Int) -> Unit = {},
+    val onSelectSplitCount: (Int) -> Unit = {},
+    val onClearReceiptHistory: () -> Unit = {},
 )
 
 data class LensRugCallbacks(
@@ -269,6 +272,9 @@ fun SolVeltApp(
                                 onRetryVerify = tapSettleCallbacks.onRetryVerify,
                                 onResetInvoice = tapSettleCallbacks.onResetInvoice,
                                 onDismissError = tapSettleCallbacks.onDismissError,
+                                onSelectTipPercent = tapSettleCallbacks.onSelectTipPercent,
+                                onSelectSplitCount = tapSettleCallbacks.onSelectSplitCount,
+                                onClearReceiptHistory = tapSettleCallbacks.onClearReceiptHistory,
                             )
                             CollapsibleDevnetTestCard(cluster, wallet, testTx, onTestSignAndBroadcast)
                         }

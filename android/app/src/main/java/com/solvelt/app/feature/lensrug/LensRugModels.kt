@@ -20,6 +20,8 @@ data class LensRugUiState(
     val quickBuySignature: String? = null,
     val quickBuyExplorerUrl: String? = null,
     val quickBuyError: String? = null,
+    val rwaMarkets: List<com.solvelt.app.core.network.SolanaRwaMarketItemDto> = emptyList(),
+    val rwaMarketsLoading: Boolean = false,
 ) {
     companion object {
         val QUICK_BUY_USDC_AMOUNTS = listOf(5L, 10L, 25L)

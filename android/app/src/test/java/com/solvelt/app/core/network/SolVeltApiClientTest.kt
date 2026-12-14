@@ -490,4 +490,84 @@ class SolVeltApiClientTest {
 
         client.close()
     }
+
+    @Test
+    fun `fetchTokenXray decodes sparkline24h and priceChange24hPct and fetchSolanaRwaMarkets decodes live RWAs`() = runBlocking {
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/v1/token/Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh/xray") -> {
+                    respond(
+                        content = """
+                        {
+                          "mint": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+                          "verdict": "VERIFIED_RWA",
+                          "riskScore": 12,
+                          "disclaimer": "Risk Indicators (Not Financial Advice)",
+                          "token": { "name": "NVIDIA xStock", "symbol": "NVDAx", "decimals": 8, "gtScore": 82.5 },
+                          "market": {
+                            "priceUsd": "128.75",
+                            "totalReserveInUsd": "4200000",
+                            "uniqueTraders24hTopPool": 520,
+                            "topPoolAddress": "49iMatQtoyabsYAQc8GafVq6aeBFVDxSRH44oiatyyw6",
+                            "priceChange24hPct": -0.47,
+                            "sparkline24h": [129.35, 128.90, 128.75]
+                          },
+                          "security": { "mintAuthority": "yes", "freezeAuthority": "yes", "mintAuthorityEnabled": true, "freezeAuthorityEnabled": true, "authoritiesExempted": true },
+                          "rwaVerification": { "verified": true, "issuerName": "xStocks" }
+                        }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                path.endsWith("/v1/rwas/solana") -> {
+                    respond(
+                        content = """
+                        {
+                          "updatedAt": "2026-12-14T00:00:00Z",
+                          "cached": false,
+                          "count": 1,
+                          "items": [
+                            {
+                              "mint": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+                              "coinId": "nvidia-xstock",
+                              "symbol": "nvdax",
+                              "name": "NVIDIA xStock",
+                              "rwaId": "nvidia",
+                              "rwaSymbol": "NVDA",
+                              "rwaName": "NVIDIA",
+                              "assetType": "stock",
+                              "issuerName": "xStocks",
+                              "priceUsd": 128.25,
+                              "priceChange24hPct": 2.15
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                else -> error("Unexpected path: $path")
+            }
+        }
+
+        val api = SolVeltApiClient(baseUrl = "https://solvelt.test", engine = engine)
+        try {
+            val xray = api.fetchTokenXray("Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh")
+            assertEquals("49iMatQtoyabsYAQc8GafVq6aeBFVDxSRH44oiatyyw6", xray.market.topPoolAddress)
+            assertEquals(-0.47, xray.market.priceChange24hPct ?: 0.0, 1e-6)
+            assertEquals(listOf(129.35, 128.90, 128.75), xray.market.sparkline24h)
+
+            val rwas = api.fetchSolanaRwaMarkets()
+            assertEquals(1, rwas.count)
+            assertEquals("nvdax", rwas.items.first().symbol)
+            assertEquals("xStocks", rwas.items.first().issuerName)
+            assertEquals(128.25, rwas.items.first().priceUsd ?: 0.0, 1e-6)
+            assertEquals(2.15, rwas.items.first().priceChange24hPct ?: 0.0, 1e-6)
+        } finally {
+            api.close()
+        }
+    }
 }

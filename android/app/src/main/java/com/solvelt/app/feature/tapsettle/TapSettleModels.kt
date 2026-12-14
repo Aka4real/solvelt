@@ -52,6 +52,8 @@ data class TapSettleInvoice(
     val fiatCurrency: FiatCurrency? = null,
     val fiatAmount: Double? = null,
     val fiatDisplay: String? = null,
+    val tipPercent: Int = 0,
+    val splitCount: Int = 1,
     val targetUsdcDisplay: String,
     val targetUsdcAtomic: String,
     val usdcRateAtCreation: Double? = null,
@@ -100,4 +102,9 @@ data class TapSettleUiState(
     val isBusy: Boolean = false,
     val busyLabel: String? = null,
     val errorMessage: String? = null,
+    val tipPercent: Int = 0,
+    val splitCount: Int = 1,
+    val receiptHistory: List<VerifiedReceiptRecord> = emptyList(),
+    val todayVerifiedCount: Int = 0,
+    val todayVerifiedUsdcTotal: Double = 0.0,
 )

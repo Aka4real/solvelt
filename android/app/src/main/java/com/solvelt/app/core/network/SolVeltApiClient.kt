@@ -255,6 +255,33 @@ data class XrayMarketDto(
     val totalReserveInUsd: String? = null,
     val uniqueTraders24hTopPool: Int? = null,
     val uniqueTraders24hTopPoolsSum: Int? = null,
+    val topPoolAddress: String? = null,
+    val priceChange24hPct: Double? = null,
+    val sparkline24h: List<Double> = emptyList(),
+)
+
+@Serializable
+data class SolanaRwaMarketItemDto(
+    val mint: String,
+    val coinId: String = "",
+    val symbol: String,
+    val name: String,
+    val rwaId: String = "",
+    val rwaSymbol: String = "",
+    val rwaName: String = "",
+    val assetType: String? = null,
+    val issuerName: String = "",
+    val priceUsd: Double? = null,
+    val priceChange24hPct: Double? = null,
+)
+
+@Serializable
+data class SolanaRwaMarketsResponseDto(
+    val updatedAt: String = "",
+    val cached: Boolean = false,
+    val count: Int = 0,
+    val items: List<SolanaRwaMarketItemDto> = emptyList(),
+    val attribution: AttributionDto? = null,
 )
 
 @Serializable
@@ -564,6 +591,13 @@ class SolVeltApiClient(
     suspend fun checkSeekerGenesisToken(wallet: String): SgtCheckResponseDto {
         val response = client.get("$cleanBase/v1/identity/check-sgt") {
             parameter("wallet", wallet.trim())
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun fetchSolanaRwaMarkets(): SolanaRwaMarketsResponseDto {
+        val response = client.get("$cleanBase/v1/rwas/solana") {
             header(HttpHeaders.Accept, ContentType.Application.Json)
         }
         return decodeOrThrow(response)

@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import { redactErrorMessage, resolveCluster, usdcMintForCluster } from "./constants.js";
 import { fiatRoutes } from "./routes/fiat.js";
 import { identityRoutes } from "./routes/identity.js";
+import { rwasRoutes } from "./routes/rwas.js";
 import { posRoutes } from "./routes/pos.js";
 import { pulseRoutes } from "./routes/pulse.js";
 import { rpcRoutes } from "./routes/rpc.js";
@@ -52,5 +53,6 @@ app.route("/", posRoutes);
 app.route("/", xrayRoutes);
 app.route("/", pulseRoutes);
 app.route("/", identityRoutes);
+app.route("/", rwasRoutes);
 
 export default app;

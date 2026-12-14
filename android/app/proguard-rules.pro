@@ -84,3 +84,15 @@
 -keep class com.solvelt.app.feature.pulse.RefreshPulseAction { *; }
 -keep class com.solvelt.app.feature.pulse.PulseSyncWorker { *; }
 -keep class com.solvelt.app.feature.tapsettle.nfc.SolVeltHceService { *; }
+
+# Keep FileProvider & VerifiedReceiptRecord serializer for PNG receipt sharing and ledger
+-keep class androidx.core.content.FileProvider { *; }
+-keepnames class com.solvelt.app.feature.tapsettle.VerifiedReceiptRecord
+-keepclassmembers class com.solvelt.app.feature.tapsettle.VerifiedReceiptRecord {
+    <fields>;
+    <methods>;
+}
+-keepclassmembers class com.solvelt.app.feature.tapsettle.VerifiedReceiptRecord$Companion {
+    kotlinx.serialization.KSerializer serializer();
+}
+-keep class com.solvelt.app.feature.tapsettle.VerifiedReceiptRecord$$serializer { *; }

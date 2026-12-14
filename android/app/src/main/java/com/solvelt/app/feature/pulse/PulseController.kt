@@ -36,8 +36,10 @@ class PulseController(
     val state: StateFlow<PulseUiState> = _state.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var rwaJob: Job? = null
 
     init {
+        refreshRwaMarkets()
         wallet.state
             .map { extractPubkey(it) }
             .distinctUntilChanged()
@@ -52,6 +54,7 @@ class PulseController(
     }
 
     fun refresh() {
+        refreshRwaMarkets()
         val pubkey = extractPubkey(wallet.state.value) ?: return
         loadPulseForWallet(pubkey)
     }
@@ -59,6 +62,26 @@ class PulseController(
     fun syncWidgetNow() {
         val pubkey = extractPubkey(wallet.state.value) ?: return
         loadPulseForWallet(pubkey)
+    }
+
+    fun refreshRwaMarkets() {
+        rwaJob?.cancel()
+        rwaJob = scope.launch {
+            _state.update { it.copy(rwaMarketsLoading = true) }
+            try {
+                val res = api.fetchSolanaRwaMarkets()
+                _state.update {
+                    it.copy(
+                        rwaMarkets = res.items,
+                        rwaMarketsLoading = false,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.update { it.copy(rwaMarketsLoading = false) }
+            }
+        }
     }
 
     fun dismissError() {
@@ -74,6 +97,8 @@ class PulseController(
         refreshJob?.cancel()
         val previousCached = runCatching { PulseWidgetStore.readSnapshot(appContext) }.getOrNull()
         val matchingCached = previousCached?.takeIf { it.walletAddress == pubkey && it.updatedAtIso != null }
+        val existingRwas = _state.value.rwaMarkets
+        val existingRwasLoading = _state.value.rwaMarketsLoading
 
         _state.value = PulseUiState(
             walletAddress = pubkey,
@@ -84,6 +109,8 @@ class PulseController(
             hasSgt = (matchingCached?.sgtChecked == true) && matchingCached.hasSgt,
             sgtMintCount = if (matchingCached?.sgtChecked == true) matchingCached.sgtMintCount else 0,
             lastSyncedAt = matchingCached?.updatedAtIso,
+            rwaMarkets = existingRwas,
+            rwaMarketsLoading = existingRwasLoading,
         )
 
         runCatching {
@@ -97,7 +124,12 @@ class PulseController(
 
     private suspend fun onWalletDisconnected() {
         refreshJob?.cancel()
-        _state.value = PulseUiState()
+        val existingRwas = _state.value.rwaMarkets
+        val existingRwasLoading = _state.value.rwaMarketsLoading
+        _state.value = PulseUiState(
+            rwaMarkets = existingRwas,
+            rwaMarketsLoading = existingRwasLoading,
+        )
         runCatching {
             PulseSyncWorker.cancelPeriodicSync(appContext)
             PulseWidgetStore.clearWalletData(appContext)

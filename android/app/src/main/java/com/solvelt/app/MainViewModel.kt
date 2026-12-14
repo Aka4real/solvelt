@@ -55,6 +55,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         api = api,
         scope = viewModelScope,
         nfcAvailable = NdefInvoiceStore.isNfcHardwareAvailable(application),
+        appContext = application.applicationContext,
     )
     private val lensRug = LensRugController(
         wallet = wallet,
@@ -113,6 +114,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTapSettleCurrency(currency: FiatCurrency) = tapSettle.selectCurrency(currency)
     fun onTapSettleKeypadPress(key: String) = tapSettle.onKeypadPress(key)
     fun selectTapSettlePreset(amount: Long) = tapSettle.selectPresetAmount(amount)
+    fun selectTapSettleTipPercent(tipPercent: Int) = tapSettle.selectTipPercent(tipPercent)
+    fun selectTapSettleSplitCount(splitCount: Int) = tapSettle.selectSplitCount(splitCount)
+    fun clearTapSettleReceipts() = tapSettle.clearReceiptHistory()
     fun selectTapSettleMerchantMode(mode: MerchantTargetMode) = tapSettle.selectMerchantMode(mode)
     fun updateTapSettleCustomMerchant(addr: String) = tapSettle.updateCustomMerchantInput(addr)
     fun createTapSettleInvoice() = tapSettle.createInvoice(cluster.value, connectedPubkey())

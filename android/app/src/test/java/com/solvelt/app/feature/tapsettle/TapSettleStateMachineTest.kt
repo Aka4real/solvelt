@@ -173,4 +173,16 @@ class TapSettleStateMachineTest {
         assertEquals("70000000", solUnderpaid.receivedAtomic)
         assertEquals("30000000", solUnderpaid.shortfallAtomic)
     }
+
+    @Test
+    fun computesFixedPointTipAndSplitFiatAmountsAccurately() {
+        assertEquals(25_000.0, TapSettleStateMachine.computeTippedSplitFiatAmount(25_000.0, 0, 1), 1e-6)
+        assertEquals(27_500.0, TapSettleStateMachine.computeTippedSplitFiatAmount(25_000.0, 10, 1), 1e-6)
+        assertEquals(10_000.0, TapSettleStateMachine.computeTippedSplitFiatAmount(30_000.0, 0, 3), 1e-6)
+        // 100.00 + 15% tip = 115.00; split 4 ways = 28.75
+        assertEquals(28.75, TapSettleStateMachine.computeTippedSplitFiatAmount(100.0, 15, 4), 1e-6)
+        // Zero and negative inputs stay clamped cleanly at 0.0
+        assertEquals(0.0, TapSettleStateMachine.computeTippedSplitFiatAmount(0.0, 10, 2), 1e-6)
+        assertEquals(0.0, TapSettleStateMachine.computeTippedSplitFiatAmount(-50.0, 10, 2), 1e-6)
+    }
 }

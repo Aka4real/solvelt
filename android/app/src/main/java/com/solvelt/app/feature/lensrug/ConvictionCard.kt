@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.res.Configuration
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -117,6 +118,8 @@ fun ConvictionCard(
         else -> null
     }
 
+    val verdictAccent = verdictAccentColor(xray.verdict)
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -128,24 +131,33 @@ fun ConvictionCard(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             border = BorderStroke(
                 width = 1.5.dp,
-                color = verdictAccentColor(xray.verdict),
+                color = verdictAccent,
             ),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colors = listOf(
+                                verdictAccent.copy(alpha = 0.14f),
+                                androidx.compose.ui.graphics.Color.Transparent,
+                            ),
+                            endY = 260f,
+                        ),
+                    )
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Header: Token Identity + Non-Color Verdict Pill
+                // Header: Token Identity + Non-Color Verdict Pill + Animated Risk Arc Gauge
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val symbol = xray.token.symbol?.takeIf { it.isNotBlank() } ?: "TOKEN"
                         val name = xray.token.name?.takeIf { it.isNotBlank() } ?: xray.mint.take(6)
@@ -160,11 +172,26 @@ fun ConvictionCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        VerdictPill(verdict = xray.verdict, riskScore = xray.riskScore)
                     }
 
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
 
-                    VerdictPill(verdict = xray.verdict, riskScore = xray.riskScore)
+                    val gaugeScore = xray.token.gtScore
+                        ?.let { kotlin.math.round(it).toInt().coerceIn(0, 100) }
+                        ?: xray.riskScore.coerceIn(0, 100)
+                    val gaugeLabel = if (xray.verdict == XrayVerdict.VERIFIED_RWA) {
+                        "Verified RWA"
+                    } else {
+                        "Risk Indicator"
+                    }
+                    com.solvelt.app.core.ui.AnimatedRiskArcGauge(
+                        score = gaugeScore,
+                        label = gaugeLabel,
+                        accentColor = verdictAccent,
+                        subtitle = xray.token.gtScore?.let { "GT Score" },
+                        modifier = Modifier.size(104.dp),
+                    )
                 }
 
                 // Mint Copy Chip
@@ -225,6 +252,58 @@ fun ConvictionCard(
                         }
                     }
                 }
+
+                // 24h Top Pool OHLCV Sparkline Chart
+                if (xray.market.sparkline24h.size >= 2) {
+                    val changePct = xray.market.priceChange24hPct
+                    val isUp = (changePct ?: (xray.market.sparkline24h.last() - xray.market.sparkline24h.first())) >= 0.0
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "24h Top Pool Trend",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (changePct != null) {
+                                    val arrow = if (isUp) "▲" else "▼"
+                                    Text(
+                                        text = "$arrow ${String.format(Locale.US, "%+.2f%%", changePct)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isUp) MaterialTheme.semantic.success else MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                            com.solvelt.app.core.ui.SolVeltSparklineChart(
+                                prices = xray.market.sparkline24h,
+                                positiveColor = MaterialTheme.semantic.success,
+                                negativeColor = MaterialTheme.colorScheme.error,
+                                priceChangePct = changePct,
+                            )
+                        }
+                    }
+                }
+
+                // Segmented Holder Concentration Bar
+                com.solvelt.app.core.ui.HolderConcentrationBar(
+                    top10Pct = xray.holders.top10HolderPct(),
+                    accentColor = verdictAccent,
+                )
 
                 // Forensic Metrics Pillars
                 ForensicPillarsGrid(xray = xray)
@@ -609,8 +688,12 @@ private fun QuickBuySection(
             }
         }
 
+        val quickBuyHaptic = LocalHapticFeedback.current
         Button(
-            onClick = onQuickBuyClick,
+            onClick = {
+                quickBuyHaptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                onQuickBuyClick()
+            },
             enabled = !busy,
             shapes = ButtonDefaults.shapes(),
             modifier = Modifier.fillMaxWidth(),

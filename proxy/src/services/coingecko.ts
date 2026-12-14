@@ -986,3 +986,223 @@ export async function fetchCatalystInsight(
     return null;
   }
 }
+
+
+export interface PoolSparklinePoint {
+  timestampSec: number;
+  priceUsd: number;
+}
+
+export interface PoolSparkline24h {
+  poolAddress: string;
+  priceChange24hPct: number | null;
+  points: PoolSparklinePoint[];
+  prices: number[];
+}
+
+interface RawOhlcvResponse {
+  data?: {
+    attributes?: {
+      ohlcv_list?: Array<Array<number | string | null>>;
+    };
+  };
+}
+
+export async function fetchPoolOhlcvSparkline24h(
+  env: Env,
+  poolAddress: string,
+  tokenMint: string,
+): Promise<PoolSparkline24h | null> {
+  const trimmedPool = poolAddress.trim();
+  const trimmedMint = tokenMint.trim();
+  if (!trimmedPool || !trimmedMint) {
+    return null;
+  }
+
+  const path =
+    `/onchain/networks/solana/pools/${encodeURIComponent(trimmedPool)}/ohlcv/hour` +
+    `?aggregate=1&limit=24&currency=usd&token=${encodeURIComponent(trimmedMint)}&include_empty_intervals=true`;
+
+  try {
+    const raw = await fetchCgJson<RawOhlcvResponse>(env, path);
+    const rows = raw.data?.attributes?.ohlcv_list;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return null;
+    }
+
+    const byTimestamp = new Map<number, PoolSparklinePoint>();
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length < 5) continue;
+      const timestampSec = Number(row[0]);
+      const closePrice = Number(row[4]);
+      if (
+        !Number.isFinite(timestampSec) ||
+        timestampSec <= 0 ||
+        !Number.isFinite(closePrice) ||
+        closePrice <= 0
+      ) {
+        continue;
+      }
+      byTimestamp.set(timestampSec, {
+        timestampSec,
+        priceUsd: closePrice,
+      });
+    }
+
+    const points = Array.from(byTimestamp.values()).sort(
+      (a, b) => a.timestampSec - b.timestampSec,
+    );
+    if (points.length === 0) {
+      return null;
+    }
+
+    const first = points[0].priceUsd;
+    const last = points[points.length - 1].priceUsd;
+    const priceChange24hPct =
+      points.length >= 2 && first > 0 ? ((last - first) / first) * 100 : null;
+
+    return {
+      poolAddress: trimmedPool,
+      priceChange24hPct:
+        priceChange24hPct !== null && Number.isFinite(priceChange24hPct)
+          ? Number(priceChange24hPct.toFixed(2))
+          : null,
+      points,
+      prices: points.map((p) => p.priceUsd),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface SolanaRwaMarketItem {
+  mint: string;
+  coinId: string;
+  symbol: string;
+  name: string;
+  rwaId: string;
+  rwaSymbol: string;
+  rwaName: string;
+  assetType: string | null;
+  issuerName: string;
+  priceUsd: number | null;
+  priceChange24hPct: number | null;
+}
+
+export interface SolanaRwaMarketsPayload {
+  updatedAt: string;
+  cached: boolean;
+  count: number;
+  items: SolanaRwaMarketItem[];
+  attribution: AttributionLink;
+}
+
+const SOLANA_RWA_MARKETS_KV_KEY = "rwa:solana:markets:v1";
+const SOLANA_RWA_MARKETS_TTL_SECONDS = 300;
+const PRIORITY_RWA_ORDER = Array.from(PRIORITY_RWA_SYMBOLS);
+
+function rwaPriorityRank(entry: RwaWhitelistEntry): number {
+  const sym = entry.symbol.trim().toLowerCase();
+  const rwaSym = entry.rwaSymbol.trim().toLowerCase();
+  const symIdx = PRIORITY_RWA_ORDER.indexOf(sym);
+  if (symIdx >= 0) return symIdx;
+  const rwaIdx = PRIORITY_RWA_ORDER.indexOf(rwaSym);
+  if (rwaIdx >= 0) return rwaIdx;
+  return PRIORITY_RWA_ORDER.length + 1000;
+}
+
+export async function fetchSolanaRwaMarkets(
+  env: Env,
+): Promise<SolanaRwaMarketsPayload> {
+  try {
+    const cached = await env.SOLVELT_KV?.get<SolanaRwaMarketsPayload>(
+      SOLANA_RWA_MARKETS_KV_KEY,
+      "json",
+    );
+    if (cached && Array.isArray(cached.items)) {
+      return { ...cached, cached: true };
+    }
+  } catch {
+    // Cache read error should never fail live RWA markets loading.
+  }
+
+  const snapshot = await getRwaWhitelist(env);
+  const candidates = Object.values(snapshot.byMint).sort((a, b) => {
+    const rankDiff = rwaPriorityRank(a) - rwaPriorityRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return a.symbol.localeCompare(b.symbol);
+  });
+
+  const selected = candidates.slice(0, 24);
+  const coinIds = Array.from(
+    new Set(selected.map((item) => item.coinId.trim()).filter(Boolean)),
+  );
+
+  let priceMap: Record<
+    string,
+    { usd?: number; usd_24h_change?: number } | undefined
+  > = {};
+  let pricesLoaded = coinIds.length === 0;
+
+  if (coinIds.length > 0) {
+    try {
+      priceMap = await fetchCgJson<
+        Record<string, { usd?: number; usd_24h_change?: number } | undefined>
+      >(
+        env,
+        `/simple/price?ids=${encodeURIComponent(coinIds.join(","))}&vs_currencies=usd&include_24hr_change=true`,
+      );
+      pricesLoaded = true;
+    } catch {
+      priceMap = {};
+      pricesLoaded = false;
+    }
+  }
+
+  const items: SolanaRwaMarketItem[] = selected.map((entry) => {
+    const quote = entry.coinId ? priceMap[entry.coinId] : undefined;
+    const rawPrice = quote?.usd;
+    const rawChange = quote?.usd_24h_change;
+    return {
+      mint: entry.mint,
+      coinId: entry.coinId,
+      symbol: entry.symbol,
+      name: entry.name,
+      rwaId: entry.rwaId,
+      rwaSymbol: entry.rwaSymbol,
+      rwaName: entry.rwaName,
+      assetType: entry.assetType ?? null,
+      issuerName: entry.issuerName,
+      priceUsd:
+        typeof rawPrice === "number" && Number.isFinite(rawPrice) && rawPrice > 0
+          ? rawPrice
+          : null,
+      priceChange24hPct:
+        typeof rawChange === "number" && Number.isFinite(rawChange)
+          ? Number(rawChange.toFixed(2))
+          : null,
+    };
+  });
+
+  const payload: SolanaRwaMarketsPayload = {
+    updatedAt: new Date().toISOString(),
+    cached: false,
+    count: items.length,
+    items,
+    attribution: ATTRIBUTION.coingecko,
+  };
+
+  if (pricesLoaded && items.length > 0) {
+    try {
+      await env.SOLVELT_KV?.put(
+        SOLANA_RWA_MARKETS_KV_KEY,
+        JSON.stringify(payload),
+        { expirationTtl: SOLANA_RWA_MARKETS_TTL_SECONDS },
+      );
+    } catch {
+      // Non-fatal if KV write fails.
+    }
+  }
+
+  return payload;
+}
