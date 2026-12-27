@@ -1,6 +1,8 @@
 package com.solvelt.app.feature.lensrug
 
 import com.solvelt.app.core.network.QuickBuyQuoteResponseDto
+import com.solvelt.app.core.network.SolanaRwaMarketItemDto
+import com.solvelt.app.core.network.TokenSearchItemDto
 import com.solvelt.app.core.network.TokenXrayResponseDto
 
 data class LensRugUiState(
@@ -20,8 +22,14 @@ data class LensRugUiState(
     val quickBuySignature: String? = null,
     val quickBuyExplorerUrl: String? = null,
     val quickBuyError: String? = null,
-    val rwaMarkets: List<com.solvelt.app.core.network.SolanaRwaMarketItemDto> = emptyList(),
+    val rwaMarkets: List<SolanaRwaMarketItemDto> = emptyList(),
     val rwaMarketsLoading: Boolean = false,
+    val searchQuery: String = "",
+    val searchResults: List<TokenSearchItemDto> = emptyList(),
+    val searchLoading: Boolean = false,
+    val searchError: String? = null,
+    val recentScans: List<LensRugHistoryItem> = emptyList(),
+    val watchlistMints: Set<String> = emptySet(),
 ) {
     companion object {
         val QUICK_BUY_USDC_AMOUNTS = listOf(5L, 10L, 25L)

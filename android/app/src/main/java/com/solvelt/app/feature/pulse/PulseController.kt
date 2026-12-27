@@ -2,6 +2,7 @@ package com.solvelt.app.feature.pulse
 
 import android.content.Context
 import androidx.glance.appwidget.updateAll
+import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.network.SolVeltApiClient
 import com.solvelt.app.core.network.SolVeltApiException
 import com.solvelt.app.core.wallet.SolVeltWalletManager
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -24,7 +26,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Coordinates Pulse Hub portfolio/PnL/catalyst loading, read-only Seeker Genesis Token
- * verification, DataStore persistence, and Glance widget updates.
+ * verification, optional Devnet sandbox balance display, privacy mode persistence,
+ * DataStore persistence, and Glance widget updates.
  */
 class PulseController(
     private val appContext: Context,
@@ -32,11 +35,15 @@ class PulseController(
     private val api: SolVeltApiClient,
     private val scope: CoroutineScope,
 ) {
-    private val _state = MutableStateFlow(PulseUiState())
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val _state = MutableStateFlow(
+        PulseUiState(hideBalances = prefs.getBoolean(KEY_HIDE_BALANCES, false)),
+    )
     val state: StateFlow<PulseUiState> = _state.asStateFlow()
 
     private var refreshJob: Job? = null
     private var rwaJob: Job? = null
+    private var devnetJob: Job? = null
 
     init {
         refreshRwaMarkets()
@@ -51,6 +58,32 @@ class PulseController(
                 }
             }
             .launchIn(scope)
+        wallet.cluster
+            .drop(1)
+            .distinctUntilChanged()
+            .onEach { nextCluster ->
+                if (nextCluster == ClusterConfig.DEVNET) {
+                    val pubkey = extractPubkey(wallet.state.value)
+                    if (pubkey != null) {
+                        loadDevnetBalances(pubkey)
+                    }
+                } else {
+                    devnetJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            devnetTokens = emptyList(),
+                            devnetTokensLoading = false,
+                        )
+                    }
+                }
+            }
+            .launchIn(scope)
+    }
+
+    fun toggleHideBalances() {
+        val next = !_state.value.hideBalances
+        prefs.edit().putBoolean(KEY_HIDE_BALANCES, next).apply()
+        _state.update { it.copy(hideBalances = next) }
     }
 
     fun refresh() {
@@ -95,10 +128,12 @@ class PulseController(
 
     private suspend fun onWalletConnected(pubkey: String) {
         refreshJob?.cancel()
+        devnetJob?.cancel()
         val previousCached = runCatching { PulseWidgetStore.readSnapshot(appContext) }.getOrNull()
         val matchingCached = previousCached?.takeIf { it.walletAddress == pubkey && it.updatedAtIso != null }
         val existingRwas = _state.value.rwaMarkets
         val existingRwasLoading = _state.value.rwaMarketsLoading
+        val existingHideBalances = _state.value.hideBalances
 
         _state.value = PulseUiState(
             walletAddress = pubkey,
@@ -111,6 +146,7 @@ class PulseController(
             lastSyncedAt = matchingCached?.updatedAtIso,
             rwaMarkets = existingRwas,
             rwaMarketsLoading = existingRwasLoading,
+            hideBalances = existingHideBalances,
         )
 
         runCatching {
@@ -124,11 +160,14 @@ class PulseController(
 
     private suspend fun onWalletDisconnected() {
         refreshJob?.cancel()
+        devnetJob?.cancel()
         val existingRwas = _state.value.rwaMarkets
         val existingRwasLoading = _state.value.rwaMarketsLoading
+        val existingHideBalances = _state.value.hideBalances
         _state.value = PulseUiState(
             rwaMarkets = existingRwas,
             rwaMarketsLoading = existingRwasLoading,
+            hideBalances = existingHideBalances,
         )
         runCatching {
             PulseSyncWorker.cancelPeriodicSync(appContext)
@@ -138,6 +177,18 @@ class PulseController(
     }
 
     private fun loadPulseForWallet(pubkey: String) {
+        if (wallet.cluster.value == ClusterConfig.DEVNET) {
+            loadDevnetBalances(pubkey)
+        } else {
+            devnetJob?.cancel()
+            _state.update {
+                if (it.devnetTokens.isEmpty() && !it.devnetTokensLoading) {
+                    it
+                } else {
+                    it.copy(devnetTokens = emptyList(), devnetTokensLoading = false)
+                }
+            }
+        }
         refreshJob?.cancel()
         refreshJob = scope.launch {
             val hasCachedOrLive = _state.value.hasAnyMetrics
@@ -225,10 +276,48 @@ class PulseController(
                 (e.message?.takeIf { it.isNotBlank() } ?: "Could not load wallet Pulse data.")
     }
 
+    private fun loadDevnetBalances(pubkey: String) {
+        devnetJob?.cancel()
+        if (wallet.cluster.value != ClusterConfig.DEVNET) {
+            _state.update {
+                it.copy(
+                    devnetTokens = emptyList(),
+                    devnetTokensLoading = false,
+                )
+            }
+            return
+        }
+        devnetJob = scope.launch {
+            _state.update { it.copy(devnetTokensLoading = true) }
+            try {
+                val res = api.fetchLiquidTokens(pubkey, ClusterConfig.DEVNET)
+                if (extractPubkey(wallet.state.value) == pubkey && wallet.cluster.value == ClusterConfig.DEVNET) {
+                    _state.update {
+                        it.copy(
+                            devnetTokens = res.tokens,
+                            devnetTokensLoading = false,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (extractPubkey(wallet.state.value) == pubkey && wallet.cluster.value == ClusterConfig.DEVNET) {
+                    _state.update { it.copy(devnetTokensLoading = false) }
+                }
+            }
+        }
+    }
+
     private fun extractPubkey(state: WalletUiState): String? = when (state) {
         is WalletUiState.Connected -> state.pubkey
         is WalletUiState.Signing -> state.pubkey
         is WalletUiState.Error -> state.pubkey
         WalletUiState.Disconnected, WalletUiState.Connecting -> null
+    }
+
+    companion object {
+        const val PREFS_NAME = "solvelt_pulse_prefs"
+        const val KEY_HIDE_BALANCES = "hide_balances"
     }
 }

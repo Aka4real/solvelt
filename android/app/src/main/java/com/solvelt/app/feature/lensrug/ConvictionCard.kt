@@ -1,6 +1,8 @@
 package com.solvelt.app.feature.lensrug
 
+import android.app.Activity
 import android.content.ClipData
+import android.content.Intent
 import android.content.res.Configuration
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -26,6 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +61,7 @@ import com.solvelt.app.core.network.XrayMarketDto
 import com.solvelt.app.core.network.XrayRwaVerificationDto
 import com.solvelt.app.core.network.XraySecurityDto
 import com.solvelt.app.core.network.XrayTokenDto
+import com.solvelt.app.core.network.XrayTopHolderDto
 import com.solvelt.app.core.network.XrayTradesDto
 import com.solvelt.app.core.network.XrayVerdict
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
@@ -66,9 +71,33 @@ import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.SolVeltTheme
 import com.solvelt.app.ui.theme.semantic
 import java.util.Locale
+import kotlin.math.round
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
+
+internal data class ConvictionGaugeDisplay(
+    val score: Int,
+    val label: String,
+    val subtitle: String,
+)
+
+internal fun resolveGaugeDisplay(xray: TokenXrayResponseDto): ConvictionGaugeDisplay {
+    val gtScore = xray.token.gtScore
+    return if (gtScore != null) {
+        ConvictionGaugeDisplay(
+            score = round(gtScore).toInt().coerceIn(0, 100),
+            label = if (xray.verdict == XrayVerdict.VERIFIED_RWA) "Verified RWA" else "Trust Score",
+            subtitle = "GT Score",
+        )
+    } else {
+        ConvictionGaugeDisplay(
+            score = xray.riskScore.coerceIn(0, 100),
+            label = "Risk Score",
+            subtitle = "Risk Index",
+        )
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -86,13 +115,17 @@ fun ConvictionCard(
     quickBuyError: String?,
     onSelectQuickBuyAmount: (Long) -> Unit,
     onQuickBuyClick: () -> Unit,
+    isWatchlisted: Boolean = false,
+    onToggleWatchlist: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboard.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     var copiedMint by remember { mutableStateOf(false) }
+    var topHoldersExpanded by remember(xray.mint) { mutableStateOf(false) }
 
     LaunchedEffect(copiedMint) {
         if (copiedMint) {
@@ -149,7 +182,7 @@ fun ConvictionCard(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Header: Token Identity + Non-Color Verdict Pill + Animated Risk Arc Gauge
+                // Header: Token Identity + Non-Color Verdict Pill + Animated Score Arc Gauge
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -177,19 +210,12 @@ fun ConvictionCard(
 
                     Spacer(Modifier.width(10.dp))
 
-                    val gaugeScore = xray.token.gtScore
-                        ?.let { kotlin.math.round(it).toInt().coerceIn(0, 100) }
-                        ?: xray.riskScore.coerceIn(0, 100)
-                    val gaugeLabel = if (xray.verdict == XrayVerdict.VERIFIED_RWA) {
-                        "Verified RWA"
-                    } else {
-                        "Risk Indicator"
-                    }
+                    val gauge = resolveGaugeDisplay(xray)
                     com.solvelt.app.core.ui.AnimatedRiskArcGauge(
-                        score = gaugeScore,
-                        label = gaugeLabel,
+                        score = gauge.score,
+                        label = gauge.label,
                         accentColor = verdictAccent,
-                        subtitle = xray.token.gtScore?.let { "GT Score" },
+                        subtitle = gauge.subtitle,
                         modifier = Modifier.size(104.dp),
                     )
                 }
@@ -215,6 +241,54 @@ fun ConvictionCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
+                }
+
+                // Compact action row: Watchlist Star toggle + Share Safety Brief
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = isWatchlisted,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleWatchlist()
+                        },
+                        label = {
+                            Text(
+                                text = if (isWatchlisted) "★ Watchlisted" else "☆ Watchlist",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        },
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val symbol = xray.token.symbol?.takeIf { it.isNotBlank() } ?: "Solana Token"
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "$symbol Safety Brief — SolVelt LensRug")
+                                putExtra(Intent.EXTRA_TEXT, buildSafetyBriefText(xray))
+                            }
+                            val chooser = Intent.createChooser(shareIntent, "Share Safety Brief").apply {
+                                if (context !is Activity) {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            }
+                            runCatching { context.startActivity(chooser) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "↗ Share Safety Brief",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 // RWA Issuer Exemption Hero Callout
@@ -316,6 +390,15 @@ fun ConvictionCard(
                     top10Pct = xray.holders.top10HolderPct(),
                     accentColor = verdictAccent,
                 )
+
+                val topHolders = xray.holders.topHolders.orEmpty().take(5)
+                if (topHolders.isNotEmpty()) {
+                    TopHoldersBreakdownSection(
+                        holders = topHolders,
+                        expanded = topHoldersExpanded,
+                        onToggleExpanded = { topHoldersExpanded = !topHoldersExpanded },
+                    )
+                }
 
                 // Forensic Metrics Pillars
                 ForensicPillarsGrid(xray = xray)
@@ -730,13 +813,167 @@ private fun QuickBuySection(
 }
 
 @Composable
+private fun TopHoldersBreakdownSection(
+    holders: List<XrayTopHolderDto>,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Top Holders Breakdown (${holders.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = if (expanded) "Hide ▴" else "Show ▾",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (expanded) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    holders.forEachIndexed { index, holder ->
+                        val rank = holder.rank ?: (index + 1)
+                        val displayOwner = holder.label?.takeIf { it.isNotBlank() }
+                            ?: shortenSolanaAddress(holder.address)
+                        val pctText = formatHolderPercentage(holder.percentage)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "#$rank",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = displayOwner,
+                                    style = if (holder.label.isNullOrBlank()) {
+                                        SolVeltTextStyles.Address
+                                    } else {
+                                        MaterialTheme.typography.bodySmall
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = pctText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun verdictAccentColor(verdict: XrayVerdict) = when (verdict) {
     XrayVerdict.VERIFIED_RWA, XrayVerdict.SAFE -> MaterialTheme.semantic.success
     XrayVerdict.CAUTION -> MaterialTheme.semantic.warning
     XrayVerdict.DANGER -> MaterialTheme.colorScheme.error
 }
 
-private fun formatUsdPrice(raw: String?): String? {
+internal fun shortenSolanaAddress(address: String?): String {
+    val clean = address?.trim().orEmpty()
+    if (clean.isEmpty()) return "Unknown"
+    if (clean.length <= 12) return clean
+    return "${clean.take(4)}…${clean.takeLast(4)}"
+}
+
+internal fun formatHolderPercentage(raw: String?): String {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return "—"
+    val stripped = clean.removeSuffix("%").trim()
+    val numeric = stripped.toDoubleOrNull()
+    return if (numeric != null && numeric.isFinite()) {
+        String.format(Locale.US, "%.2f%%", numeric)
+    } else if (clean.endsWith("%")) {
+        clean
+    } else {
+        "$clean%"
+    }
+}
+
+internal fun buildSafetyBriefText(xray: TokenXrayResponseDto): String {
+    val symbol = xray.token.symbol?.takeIf { it.isNotBlank() } ?: "TOKEN"
+    val name = xray.token.name?.takeIf { it.isNotBlank() } ?: xray.mint.take(6)
+    val verdictText = when (xray.verdict) {
+        XrayVerdict.VERIFIED_RWA -> "VERIFIED RWA"
+        XrayVerdict.SAFE -> "SAFE"
+        XrayVerdict.CAUTION -> "CAUTION"
+        XrayVerdict.DANGER -> "DANGER"
+    }
+    val gauge = resolveGaugeDisplay(xray)
+    val priceText = formatUsdPrice(xray.market.priceUsd) ?: "N/A"
+    val liquidityText = formatUsdCompact(xray.market.totalReserveInUsd)
+    val sec = xray.security
+    val exempt = sec.authoritiesExempted
+    val mintStatus = when {
+        exempt && sec.mintAuthorityEnabled -> "Exempt (RWA)"
+        sec.mintAuthorityEnabled -> "Active (Risk)"
+        else -> "Revoked"
+    }
+    val freezeStatus = when {
+        exempt && sec.freezeAuthorityEnabled -> "Exempt (RWA)"
+        sec.freezeAuthorityEnabled -> "Active (Risk)"
+        else -> "Revoked"
+    }
+    return buildString {
+        appendLine("SolVelt LensRug Safety Brief")
+        appendLine("Token: $symbol ($name)")
+        appendLine("Verdict: $verdictText · ${gauge.label}: ${gauge.score}/100 (${gauge.subtitle})")
+        if (xray.rwaVerification.verified && !xray.rwaVerification.issuerName.isNullOrBlank()) {
+            appendLine("Issuer: ${xray.rwaVerification.issuerName}")
+        }
+        appendLine("Price: $priceText | Liquidity: $liquidityText")
+        appendLine("Mint Authority: $mintStatus | Freeze Authority: $freezeStatus")
+        appendLine("Mint: ${xray.mint}")
+        appendLine("Solscan: https://solscan.io/token/${xray.mint}")
+        append("Live on-chain risk indicators — verify before trading. Data: GeckoTerminal / CoinGecko.")
+    }
+}
+
+internal fun formatUsdPrice(raw: String?): String? {
     val num = raw?.toDoubleOrNull() ?: return null
     if (!num.isFinite() || num <= 0.0) return null
     return when {
@@ -746,7 +983,7 @@ private fun formatUsdPrice(raw: String?): String? {
     }
 }
 
-private fun formatUsdCompact(raw: String?): String {
+internal fun formatUsdCompact(raw: String?): String {
     val num = raw?.toDoubleOrNull() ?: return "N/A"
     if (!num.isFinite() || num < 0.0) return "N/A"
     return when {

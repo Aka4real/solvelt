@@ -9,6 +9,8 @@ export interface VerifyReceiptResult {
   slot: number | null;
   confirmedAt: string | null;
   explorerUrl: string;
+  reason?: string | null;
+  claimedInvoiceId?: string | null;
 }
 
 function sumMerchantTokenBalances(
@@ -30,10 +32,16 @@ function sumMerchantTokenBalances(
 
 function findAccountIndex(
   accountKeys: Array<string | { pubkey?: string }> | undefined,
+  loadedAddresses: { writable?: string[]; readonly?: string[] } | undefined,
   targetPubkey: string,
 ): number {
-  if (!Array.isArray(accountKeys)) return -1;
-  return accountKeys.findIndex((entry) =>
+  const combined: Array<string | { pubkey?: string }> = [
+    ...(Array.isArray(accountKeys) ? accountKeys : []),
+    ...(Array.isArray(loadedAddresses?.writable) ? loadedAddresses.writable : []),
+    ...(Array.isArray(loadedAddresses?.readonly) ? loadedAddresses.readonly : []),
+  ];
+  if (combined.length === 0) return -1;
+  return combined.findIndex((entry) =>
     typeof entry === "string" ? entry === targetPubkey : entry?.pubkey === targetPubkey,
   );
 }
@@ -52,6 +60,7 @@ export function evaluateTransactionReceipt(
     expectedMint: string;
     minExpectedAtomic: string;
     cluster: Cluster;
+    createdAfterEpochSec?: number | null;
   },
 ): VerifyReceiptResult {
   const explorerUrl = explorerTxUrl(params.signature, params.cluster);
@@ -85,9 +94,32 @@ export function evaluateTransactionReceipt(
     };
   }
 
+  if (
+    typeof params.createdAfterEpochSec === "number" &&
+    Number.isFinite(params.createdAfterEpochSec) &&
+    params.createdAfterEpochSec > 0 &&
+    typeof tx.blockTime === "number" &&
+    Number.isFinite(tx.blockTime) &&
+    tx.blockTime < params.createdAfterEpochSec - 300
+  ) {
+    return {
+      status: "FAILED",
+      receivedAtomic: "0",
+      shortfallAtomic: target.toString(),
+      slot,
+      confirmedAt,
+      explorerUrl,
+      reason: "Transaction predates invoice creation",
+    };
+  }
+
   let delta = 0n;
   if (params.expectedMint === SOL_MINT) {
-    const idx = findAccountIndex(tx.transaction?.message?.accountKeys, params.merchantPubkey);
+    const idx = findAccountIndex(
+      tx.transaction?.message?.accountKeys,
+      tx.meta.loadedAddresses,
+      params.merchantPubkey,
+    );
     if (idx >= 0) {
       const pre = tx.meta.preBalances?.[idx];
       const post = tx.meta.postBalances?.[idx];

@@ -56,4 +56,40 @@ class PulseFormatterTest {
         assertTrue(PulseFormatter.isPulseHomeUri("SOLVELT://PULSE"))
         assertFalse(PulseFormatter.isPulseHomeUri(uri))
     }
+
+    @Test
+    fun masksValuesWhenHidden() {
+        assertEquals("••••••", PulseFormatter.maskIfHidden("$1,234.56", hidden = true))
+        assertEquals("••••••", PulseFormatter.maskIfHidden("+$45.10", hidden = true))
+        assertEquals("••••••", PulseFormatter.maskIfHidden("1.2500 SOL", hidden = true))
+        assertEquals("••••••", PulseFormatter.maskIfHidden("", hidden = true))
+        assertEquals("$1,234.56", PulseFormatter.maskIfHidden("$1,234.56", hidden = false))
+        assertEquals("+$45.10", PulseFormatter.maskIfHidden("+$45.10", hidden = false))
+        assertEquals("", PulseFormatter.maskIfHidden("", hidden = false))
+    }
+
+    @Test
+    fun formatsTokenBalancesWithRawFallback() {
+        assertEquals("1,234.5678", PulseFormatter.formatTokenBalance("1234.56789", null, decimals = 6))
+        assertEquals("5", PulseFormatter.formatTokenBalance("5.000000", null, decimals = 6))
+        assertEquals("0", PulseFormatter.formatTokenBalance("0.000000", "0", decimals = 9))
+        assertEquals("<0.0001", PulseFormatter.formatTokenBalance("0.00005", null, decimals = 9))
+        assertEquals("1.5", PulseFormatter.formatTokenBalance(null, "1500000000", decimals = 9))
+        assertEquals("25.25", PulseFormatter.formatTokenBalance("   ", "25250000", decimals = 6))
+        assertEquals("0.01", PulseFormatter.formatTokenBalance("not-a-number", "10000", decimals = 6))
+        assertEquals("<0.0001", PulseFormatter.formatTokenBalance(null, "100", decimals = 9))
+        assertEquals("—", PulseFormatter.formatTokenBalance(null, null, decimals = 6))
+        assertEquals("—", PulseFormatter.formatTokenBalance(" ", "invalid", decimals = 6))
+    }
+
+    @Test
+    fun formatsTokenPricesAcrossMagnitudes() {
+        assertEquals("$142.30", PulseFormatter.formatTokenPriceUsd(142.3))
+        assertEquals("$0.01", PulseFormatter.formatTokenPriceUsd(0.01))
+        assertEquals("$0.0025", PulseFormatter.formatTokenPriceUsd(0.0025))
+        assertEquals("$0.000042", PulseFormatter.formatTokenPriceUsd(0.000042))
+        assertEquals("$0.00", PulseFormatter.formatTokenPriceUsd(0.0))
+        assertEquals("—", PulseFormatter.formatTokenPriceUsd(-1.0))
+        assertEquals("—", PulseFormatter.formatTokenPriceUsd(null))
+    }
 }

@@ -20,7 +20,7 @@ object TapSettleStateMachine {
     const val USDC_DECIMALS = 6
 
     private val ALLOWED_TRANSITIONS: Map<PaymentStage, Set<PaymentStage>> = mapOf(
-        PaymentStage.CREATED to setOf(PaymentStage.QUOTED, PaymentStage.FAILED),
+        PaymentStage.CREATED to setOf(PaymentStage.QUOTED, PaymentStage.SUBMITTED, PaymentStage.FAILED),
         PaymentStage.QUOTED to setOf(PaymentStage.QUOTED, PaymentStage.SIGNED, PaymentStage.FAILED),
         PaymentStage.SIGNED to setOf(PaymentStage.SUBMITTED, PaymentStage.FAILED),
         PaymentStage.SUBMITTED to setOf(

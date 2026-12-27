@@ -1,5 +1,6 @@
 package com.solvelt.app.feature.lensrug
 
+import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.solana.SolanaPda
 import java.net.URLDecoder
 
@@ -39,6 +40,16 @@ object MintExtractor {
             symbol = "NVDAx",
             mint = "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
             badge = "Verified RWA",
+        ),
+        LensRugDemoPreset(
+            symbol = "USDC",
+            mint = ClusterConfig.MAINNET.usdcMint,
+            badge = "Regulated USD",
+        ),
+        LensRugDemoPreset(
+            symbol = "JUP",
+            mint = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+            badge = "DeFi",
         ),
         LensRugDemoPreset(
             symbol = "BONK",

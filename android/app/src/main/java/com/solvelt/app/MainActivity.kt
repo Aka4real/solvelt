@@ -146,6 +146,8 @@ class MainActivity : ComponentActivity() {
                             onExecuteMainnetSweep = { viewModel.executeMainnetTreasurySweep(this) },
                             onExecuteDevnetVaultSweep = { viewModel.executeDevnetVaultSweep(this) },
                             onSwitchToMainnet = viewModel::switchClusterToMainnetFromSweep,
+                            onSwitchClusterAndLoadPendingUri = viewModel::switchClusterAndLoadPendingUri,
+                            onToggleMerchantAutoWatch = viewModel::toggleMerchantAutoWatch,
                         ),
                         lensRug = lensRug,
                         lensRugCallbacks = LensRugCallbacks(
@@ -158,6 +160,10 @@ class MainActivity : ComponentActivity() {
                             onSelectQuickBuyAmount = viewModel::selectLensRugQuickBuyAmount,
                             onQuickBuyClick = { viewModel.triggerLensRugQuickBuy(this) },
                             onDismissError = viewModel::dismissLensRugError,
+                            onSearchQueryChange = viewModel::updateLensRugSearchQuery,
+                            onClearSearch = viewModel::clearLensRugSearch,
+                            onToggleWatchlist = viewModel::toggleLensRugWatchlist,
+                            onClearHistory = viewModel::clearLensRugHistory,
                         ),
                         pulse = pulse,
                         pulseCallbacks = PulseCallbacks(
@@ -165,6 +171,10 @@ class MainActivity : ComponentActivity() {
                             onOpenTokenInLensRug = viewModel::openPulseTokenInLensRug,
                             onSyncWidget = viewModel::syncPulseWidget,
                             onDismissError = viewModel::dismissPulseError,
+                            onToggleHideBalances = viewModel::togglePulseHideBalances,
+                            onQuickChargePos = viewModel::quickChargePos,
+                            onQuickScanToken = viewModel::quickScanToken,
+                            onQuickSweepRwa = viewModel::quickSweepRwa,
                         ),
                         account = account,
                         accountCallbacks = AccountCallbacks(

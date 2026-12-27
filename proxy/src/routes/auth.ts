@@ -22,9 +22,12 @@ import {
   verifyPassword,
   verifySolanaEd25519Signature,
 } from "../services/authCrypto.js";
+import { checkRateLimit, extractClientIp } from "../services/rateLimit.js";
 import type { AuthResponseDto, Env, WalletNonceResponseDto } from "../types.js";
 
 const WALLET_NONCE_TTL_MS = 5 * 60 * 1000;
+const AUTH_RATE_LIMIT = 20;
+const AUTH_RATE_WINDOW_SEC = 60;
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
@@ -36,6 +39,17 @@ function handleAccountError(err: unknown) {
 }
 
 authRoutes.post("/v1/auth/signup", async (c) => {
+  const clientIp = extractClientIp(c.req.raw);
+  if (clientIp) {
+    const rl = await checkRateLimit(c.env, "auth-signup", clientIp, AUTH_RATE_LIMIT, AUTH_RATE_WINDOW_SEC);
+    if (!rl.allowed) {
+      return c.json(
+        { error: "Too many sign-up requests. Please try again shortly." },
+        429,
+        { "Retry-After": String(rl.retryAfterSec) },
+      );
+    }
+  }
   try {
     const db = requireDb(c.env);
     let body: {
@@ -113,6 +127,17 @@ authRoutes.post("/v1/auth/signup", async (c) => {
 });
 
 authRoutes.post("/v1/auth/signin", async (c) => {
+  const clientIp = extractClientIp(c.req.raw);
+  if (clientIp) {
+    const rl = await checkRateLimit(c.env, "auth-signin", clientIp, AUTH_RATE_LIMIT, AUTH_RATE_WINDOW_SEC);
+    if (!rl.allowed) {
+      return c.json(
+        { error: "Too many sign-in attempts. Please try again shortly." },
+        429,
+        { "Retry-After": String(rl.retryAfterSec) },
+      );
+    }
+  }
   try {
     const db = requireDb(c.env);
     let body: { email?: unknown; password?: unknown; deviceLabel?: unknown };
@@ -166,6 +191,17 @@ authRoutes.post("/v1/auth/signin", async (c) => {
 });
 
 authRoutes.post("/v1/auth/wallet/nonce", async (c) => {
+  const clientIp = extractClientIp(c.req.raw);
+  if (clientIp) {
+    const rl = await checkRateLimit(c.env, "auth-nonce", clientIp, AUTH_RATE_LIMIT, AUTH_RATE_WINDOW_SEC);
+    if (!rl.allowed) {
+      return c.json(
+        { error: "Too many nonce requests. Please try again shortly." },
+        429,
+        { "Retry-After": String(rl.retryAfterSec) },
+      );
+    }
+  }
   try {
     const db = requireDb(c.env);
     let body: { walletAddress?: unknown } = {};
@@ -484,6 +520,11 @@ authRoutes.post("/v1/auth/change-password", async (c) => {
          WHERE id = ?`,
       )
       .bind(targetEmail, hashHex, saltHex, nextProvider, now, session.user.id)
+      .run();
+
+    await db
+      .prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+      .bind(session.user.id, session.tokenHash)
       .run();
 
     const updated = await getUserBundleById(db, session.user.id);

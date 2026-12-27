@@ -1,10 +1,16 @@
 import { Hono } from "hono";
-import { ATTRIBUTION, isValidBase58Address } from "../constants.js";
 import {
+  ATTRIBUTION,
+  getRegulatedStablecoinIssuer,
+  isValidBase58Address,
+} from "../constants.js";
+import {
+  CoinGeckoApiError,
   extractAnomalousTradeTimestamps,
   fetchPoolOhlcvSeries,
   fetchTokenXrayInputs,
   lookupRwaBySymbolOrMint,
+  searchSolanaTokens,
 } from "../services/coingecko.js";
 import type { Env } from "../types.js";
 
@@ -15,8 +21,25 @@ const XRAY_DISCLAIMER = "Risk Indicators (Not Financial Advice)";
 
 function isAuthorityEnabled(value: string | null | undefined): boolean {
   if (!value) return false;
-  const normalized = value.trim().toLowerCase();
-  return normalized === "yes" || normalized === "true" || normalized === "enabled";
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const normalized = trimmed.toLowerCase();
+  if (
+    normalized === "no" ||
+    normalized === "false" ||
+    normalized === "none" ||
+    normalized === "disabled" ||
+    normalized === "revoked" ||
+    normalized === "null"
+  ) {
+    return false;
+  }
+  return (
+    normalized === "yes" ||
+    normalized === "true" ||
+    normalized === "enabled" ||
+    isValidBase58Address(trimmed)
+  );
 }
 
 function parseFiniteNumber(val: unknown): number | null {
@@ -28,13 +51,35 @@ function parseFiniteNumber(val: unknown): number | null {
   return null;
 }
 
+xrayRoutes.get("/v1/token/search", async (c) => {
+  const query = c.req.query("q")?.trim() ?? "";
+  if (query.length < 2 || query.length > 64) {
+    return c.json({ error: "Query parameter 'q' must be between 2 and 64 characters" }, 400);
+  }
+
+  try {
+    const results = await searchSolanaTokens(c.env, query);
+    return c.json({
+      query,
+      results,
+      attribution: [ATTRIBUTION.geckoterminal, ATTRIBUTION.coingecko],
+    });
+  } catch (err) {
+    if (err instanceof CoinGeckoApiError) {
+      const status = err.status === 429 ? 429 : 502;
+      return c.json({ error: err.message }, status);
+    }
+    return c.json({ error: "Failed to search Solana tokens" }, 502);
+  }
+});
+
 xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
   const mint = c.req.param("mint")?.trim() ?? "";
   if (!isValidBase58Address(mint)) {
     return c.json({ error: "Invalid Solana token mint address" }, 400);
   }
 
-  const cacheKey = `xray:solana:v4:${mint}`;
+  const cacheKey = `xray:solana:v5:${mint}`;
   try {
     const cached = await c.env.SOLVELT_KV?.get<Record<string, unknown>>(cacheKey, "json");
     if (cached && cached.mint === mint) {
@@ -63,9 +108,14 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
   const name = infoAttrs?.name ?? dataAttrs?.name ?? null;
   const coingeckoCoinId = infoAttrs?.coingecko_coin_id ?? dataAttrs?.coingecko_coin_id ?? null;
 
-  // CRITICAL: Check 6h KV-cached RWA whitelist BEFORE penalizing mint_authority or freeze_authority.
-  const rwaMatch = await lookupRwaBySymbolOrMint(c.env, mint, symbol, coingeckoCoinId);
-  const isVerifiedRwa = rwaMatch !== null;
+  // CRITICAL: Check exact canonical-mint regulated stablecoin registry AND 6h KV-cached
+  // CoinGecko RWA whitelist BEFORE penalizing mint_authority or freeze_authority. Never match by symbol!
+  const regulatedIssuer = getRegulatedStablecoinIssuer(mint);
+  const rwaMatch = regulatedIssuer
+    ? null
+    : await lookupRwaBySymbolOrMint(c.env, mint, symbol, coingeckoCoinId);
+  const isRegulatedStablecoin = regulatedIssuer !== null;
+  const isVerifiedRwa = isRegulatedStablecoin || rwaMatch !== null;
 
   const mintAuthorityRaw = infoAttrs?.mint_authority ?? null;
   const freezeAuthorityRaw = infoAttrs?.freeze_authority ?? null;
@@ -87,9 +137,9 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
       pool.attributes?.address?.trim() ||
       (rawId.startsWith("solana_") ? rawId.slice("solana_".length) : "");
     if (!candidateAddr) continue;
-    const reserveUsd = parseFiniteNumber(pool.attributes?.reserve_in_usd) ?? 0;
-    if (reserveUsd > topPoolReserveUsd) {
-      topPoolReserveUsd = reserveUsd;
+    const poolReserveUsd = parseFiniteNumber(pool.attributes?.reserve_in_usd) ?? 0;
+    if (poolReserveUsd > topPoolReserveUsd) {
+      topPoolReserveUsd = poolReserveUsd;
       topPoolAddress = candidateAddr;
     }
   }
@@ -130,7 +180,13 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
     message: string;
   }> = [];
 
-  if (isVerifiedRwa) {
+  if (isRegulatedStablecoin) {
+    indicators.push({
+      code: "VERIFIED_REGULATED_ISSUER",
+      severity: "info",
+      message: `Verified regulated stablecoin issuer (${regulatedIssuer.issuerName}) — regulated mint and freeze authorities are exempt from rug-pull penalties.`,
+    });
+  } else if (rwaMatch) {
     indicators.push({
       code: "VERIFIED_RWA_ISSUER",
       severity: "info",
@@ -245,9 +301,38 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
         ? "CAUTION"
         : "SAFE";
 
-  const rwaAuthorityExplainer = isVerifiedRwa
-    ? `${symbol || name || "This token"} is a CoinGecko-verified Real-World Asset issued by ${rwaMatch.issuerName}. Regulated issuers retain mint and freeze authorities to back shares 1:1 with custody reserves and enforce compliance controls — these controls are expected and exempt from rug-pull penalties.`
-    : null;
+  const rwaAuthorityExplainer = isRegulatedStablecoin
+    ? `${symbol || name || regulatedIssuer.symbol} is a regulated stablecoin issued by ${regulatedIssuer.issuerName}. Regulated issuers retain mint and freeze authorities to back reserves 1:1 and enforce compliance controls — these controls are expected and exempt from rug-pull penalties.`
+    : rwaMatch
+      ? `${symbol || name || "This token"} is a CoinGecko-verified Real-World Asset issued by ${rwaMatch.issuerName}. Regulated issuers retain mint and freeze authorities to back shares 1:1 with custody reserves and enforce compliance controls — these controls are expected and exempt from rug-pull penalties.`
+      : null;
+
+  const rwaVerification = isRegulatedStablecoin
+    ? {
+        verified: true,
+        badge: "VERIFIED REGULATED ISSUER",
+        issuerId: regulatedIssuer.issuerId,
+        issuerName: regulatedIssuer.issuerName,
+        coinId: regulatedIssuer.coinId,
+        rwaId: regulatedIssuer.coinId,
+        rwaSymbol: regulatedIssuer.symbol,
+        assetType: "stablecoin",
+      }
+    : rwaMatch
+      ? {
+          verified: true,
+          badge: "VERIFIED RWA ISSUER",
+          issuerId: rwaMatch.issuerId,
+          issuerName: rwaMatch.issuerName,
+          coinId: rwaMatch.coinId,
+          rwaId: rwaMatch.rwaId,
+          rwaSymbol: rwaMatch.rwaSymbol,
+          assetType: rwaMatch.assetType ?? null,
+        }
+      : {
+          verified: false,
+          badge: null,
+        };
 
   const payload = {
     mint,
@@ -288,21 +373,7 @@ xrayRoutes.get("/v1/token/:mint/xray", async (c) => {
       authoritiesExempted: isVerifiedRwa,
       isNsfw,
     },
-    rwaVerification: isVerifiedRwa
-      ? {
-          verified: true,
-          badge: "VERIFIED RWA ISSUER",
-          issuerId: rwaMatch.issuerId,
-          issuerName: rwaMatch.issuerName,
-          coinId: rwaMatch.coinId,
-          rwaId: rwaMatch.rwaId,
-          rwaSymbol: rwaMatch.rwaSymbol,
-          assetType: rwaMatch.assetType ?? null,
-        }
-      : {
-          verified: false,
-          badge: null,
-        },
+    rwaVerification,
     holders: {
       count: infoAttrs?.holders?.count ?? null,
       distributionPercentage: infoAttrs?.holders?.distribution_percentage ?? null,

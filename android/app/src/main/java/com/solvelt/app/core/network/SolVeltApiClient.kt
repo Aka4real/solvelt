@@ -8,6 +8,7 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
@@ -19,9 +20,12 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -72,6 +76,9 @@ enum class VerifyReceiptStatus {
 
     @SerialName("FAILED")
     FAILED,
+
+    @SerialName("REPLAYED")
+    REPLAYED,
 }
 
 @Serializable
@@ -190,6 +197,7 @@ data class PosExecuteRequestDto(
     val requestId: String? = null,
     val routeMode: RouteMode,
     val cluster: String,
+    val lastValidBlockHeight: String? = null,
 )
 
 @Serializable
@@ -209,6 +217,8 @@ data class VerifyReceiptRequestDto(
     val expectedMint: String,
     val minExpectedAtomic: String,
     val cluster: String,
+    val invoiceId: String? = null,
+    val createdAfterEpochSec: Long? = null,
 )
 
 @Serializable
@@ -219,6 +229,79 @@ data class VerifyReceiptResponseDto(
     val slot: Long? = null,
     val confirmedAt: String? = null,
     val explorerUrl: String,
+    val reason: String? = null,
+    val claimedInvoiceId: String? = null,
+)
+
+@Serializable
+data class FindPaymentRequestDto(
+    val merchantPubkey: String,
+    val expectedMint: String? = null,
+    val minExpectedAtomic: String,
+    val invoiceId: String? = null,
+    val createdAfterEpochSec: Long? = null,
+    val cluster: String? = null,
+)
+
+@Serializable
+data class FindPaymentResponseDto(
+    val found: Boolean = false,
+    val signature: String? = null,
+    val receipt: VerifyReceiptResponseDto? = null,
+)
+
+@Serializable
+data class TokenSearchItemDto(
+    val mint: String,
+    val symbol: String = "",
+    val name: String = "",
+    val priceUsd: String? = null,
+    val reserveUsd: String? = null,
+    val imageUrl: String? = null,
+    val isVerifiedRwa: Boolean = false,
+    val issuerName: String? = null,
+)
+
+@Serializable
+data class TokenSearchResponseDto(
+    val query: String = "",
+    val results: List<TokenSearchItemDto> = emptyList(),
+    val attribution: List<AttributionDto> = emptyList(),
+)
+
+@Serializable
+data class CloudReceiptDto(
+    val invoiceId: String,
+    val cluster: String,
+    val fiatDisplay: String = "",
+    val subtotalFiatDisplay: String = "",
+    val taxLabel: String = "VAT",
+    val taxRateBps: Int = 0,
+    val taxFiatDisplay: String = "",
+    val receivedDisplay: String,
+    val receivedUsdcEquivalent: Double = 0.0,
+    val settlementSymbol: String = "USDC",
+    val receivedAtomic: String,
+    val merchantLabel: String = "",
+    val merchantPubkey: String,
+    val signature: String,
+    val explorerUrl: String = "",
+    val slot: Long? = null,
+    val tipPercent: Int = 0,
+    val splitCount: Int = 1,
+    val itemNote: String = "",
+    val verifiedAtEpochMs: Long,
+)
+
+@Serializable
+data class CloudReceiptsResponseDto(
+    val receipts: List<CloudReceiptDto> = emptyList(),
+)
+
+@Serializable
+data class SaveCloudReceiptResponseDto(
+    val ok: Boolean = true,
+    val receipt: CloudReceiptDto,
 )
 
 @Serializable
@@ -673,18 +756,42 @@ class SolVeltApiClient(
         }
     }
 
+    private data class CacheEntry<T>(
+        val value: T,
+        val storedAtMs: Long,
+    )
+
+    internal var nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
+
+    private val fiatRatesCacheMutex = Mutex()
+    private val fiatRatesCache = mutableMapOf<String, CacheEntry<FiatRatesData>>()
+
+    private val rwaCacheMutex = Mutex()
+    private var rwaCacheEntry: CacheEntry<SolanaRwaMarketsResponseDto>? = null
+
     private val cleanBase: String
         get() = baseUrl.trimEnd('/')
 
     suspend fun fetchFiatRates(
         currencies: List<FiatCurrency> = FiatCurrency.entries,
-    ): FiatRatesData {
+        forceRefresh: Boolean = false,
+    ): FiatRatesData = fiatRatesCacheMutex.withLock {
+        val cacheKey = currencies.map { it.code }.distinct().sorted().joinToString(",")
+        if (!forceRefresh) {
+            val cached = fiatRatesCache[cacheKey]
+            val ageMs = cached?.let { nowMs() - it.storedAtMs }
+            if (cached != null && ageMs != null && ageMs in 0 until FIAT_RATES_CACHE_TTL_MS) {
+                return@withLock cached.value
+            }
+        }
         val joined = currencies.joinToString(",") { it.code }
         val response = client.get("$cleanBase/v1/fiat/rates") {
             parameter("currencies", joined)
             header(HttpHeaders.Accept, ContentType.Application.Json)
         }
-        return decodeOrThrow<FiatRatesResponseDto>(response).toDomain()
+        val fresh = decodeOrThrow<FiatRatesResponseDto>(response).toDomain()
+        fiatRatesCache[cacheKey] = CacheEntry(value = fresh, storedAtMs = nowMs())
+        fresh
     }
 
     suspend fun fetchLiquidTokens(
@@ -726,6 +833,23 @@ class SolVeltApiClient(
         return decodeOrThrow(response)
     }
 
+    suspend fun findIncomingPayment(request: FindPaymentRequestDto): FindPaymentResponseDto {
+        val response = client.post("$cleanBase/v1/pos/find-payment") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            setBody(request)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun searchSolanaTokens(query: String): TokenSearchResponseDto {
+        val response = client.get("$cleanBase/v1/token/search") {
+            parameter("q", query.trim())
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+        }
+        return decodeOrThrow(response)
+    }
+
     suspend fun fetchTokenXray(mint: String): TokenXrayResponseDto {
         val response = client.get("$cleanBase/v1/token/${mint.trim()}/xray") {
             header(HttpHeaders.Accept, ContentType.Application.Json)
@@ -757,9 +881,52 @@ class SolVeltApiClient(
         return decodeOrThrow(response)
     }
 
-    suspend fun fetchSolanaRwaMarkets(): SolanaRwaMarketsResponseDto {
-        val response = client.get("$cleanBase/v1/rwas/solana") {
+    suspend fun fetchSolanaRwaMarkets(forceRefresh: Boolean = false): SolanaRwaMarketsResponseDto =
+        rwaCacheMutex.withLock {
+            if (!forceRefresh) {
+                val cached = rwaCacheEntry
+                val ageMs = cached?.let { nowMs() - it.storedAtMs }
+                if (cached != null && ageMs != null && ageMs in 0 until RWA_CACHE_TTL_MS) {
+                    return@withLock cached.value
+                }
+            }
+            val response = client.get("$cleanBase/v1/rwas/solana") {
+                header(HttpHeaders.Accept, ContentType.Application.Json)
+            }
+            val fresh = decodeOrThrow<SolanaRwaMarketsResponseDto>(response)
+            rwaCacheEntry = CacheEntry(value = fresh, storedAtMs = nowMs())
+            fresh
+        }
+
+    suspend fun fetchCloudReceipts(bearerToken: String): CloudReceiptsResponseDto {
+        val response = client.get("$cleanBase/v1/receipts") {
             header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun saveCloudReceipt(
+        bearerToken: String,
+        receipt: CloudReceiptDto,
+    ): SaveCloudReceiptResponseDto {
+        val response = client.post("$cleanBase/v1/receipts") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            setBody(receipt)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun deleteCloudReceipt(
+        bearerToken: String,
+        signature: String,
+    ): OkResponseDto {
+        val encodedSig = signature.trim().encodeURLPathPart()
+        val response = client.delete("$cleanBase/v1/receipts/$encodedSig") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
         }
         return decodeOrThrow(response)
     }
@@ -896,5 +1063,10 @@ class SolVeltApiClient(
 
     override fun close() {
         client.close()
+    }
+
+    private companion object {
+        const val FIAT_RATES_CACHE_TTL_MS = 20_000L
+        const val RWA_CACHE_TTL_MS = 30_000L
     }
 }

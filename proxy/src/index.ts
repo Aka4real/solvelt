@@ -8,6 +8,7 @@ import { rwasRoutes } from "./routes/rwas.js";
 import { posRoutes } from "./routes/pos.js";
 import { profileRoutes } from "./routes/profile.js";
 import { pulseRoutes } from "./routes/pulse.js";
+import { receiptsRoutes } from "./routes/receipts.js";
 import { rpcRoutes } from "./routes/rpc.js";
 import { wellKnownRoutes } from "./routes/wellKnown.js";
 import { xrayRoutes } from "./routes/xray.js";
@@ -59,5 +60,6 @@ app.route("/", identityRoutes);
 app.route("/", rwasRoutes);
 app.route("/", authRoutes);
 app.route("/", profileRoutes);
+app.route("/", receiptsRoutes);
 
 export default app;

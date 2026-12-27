@@ -2,6 +2,8 @@ import {
   ATTRIBUTION,
   DEFAULT_FIAT_CURRENCIES,
   SOL_MINT,
+  getRegulatedStablecoinIssuer,
+  isValidBase58Address,
   redactErrorMessage,
 } from "../constants.js";
 import type { AttributionLink, Env, RwaWhitelistEntry, RwaWhitelistSnapshot } from "../types.js";
@@ -1282,3 +1284,159 @@ export async function fetchSolanaRwaMarkets(
 
   return payload;
 }
+
+export interface TokenSearchResultItem {
+  mint: string;
+  symbol: string;
+  name: string;
+  priceUsd: string | null;
+  reserveUsd: string | null;
+  imageUrl: string | null;
+  isVerifiedRwa: boolean;
+  issuerName: string | null;
+}
+
+interface RawSearchPoolsResponse {
+  data?: Array<{
+    id?: string;
+    type?: string;
+    attributes?: {
+      name?: string;
+      address?: string;
+      base_token_price_usd?: string | null;
+      reserve_in_usd?: string | null;
+    };
+    relationships?: {
+      base_token?: {
+        data?: {
+          id?: string;
+          type?: string;
+        };
+      };
+    };
+  }>;
+  included?: Array<{
+    id?: string;
+    type?: string;
+    attributes?: {
+      address?: string;
+      name?: string;
+      symbol?: string;
+      image_url?: string | null;
+    };
+  }>;
+}
+
+const TOKEN_SEARCH_TTL_SECONDS = 60;
+
+/**
+ * Searches Solana pools on CoinGecko/GeckoTerminal (strict `network=solana`, never `checks=no_honeypot`)
+ * and deduplicates base tokens by Solana mint, keeping the highest-liquidity pool price/reserve.
+ */
+export async function searchSolanaTokens(
+  env: Env,
+  query: string,
+): Promise<TokenSearchResultItem[]> {
+  const trimmed = query.trim();
+  const cacheKey = `token-search:solana:v1:${trimmed.toLowerCase()}`;
+
+  try {
+    const cached = await env.SOLVELT_KV?.get<TokenSearchResultItem[]>(cacheKey, "json");
+    if (Array.isArray(cached)) {
+      return cached;
+    }
+  } catch {
+    // Fall through to live search.
+  }
+
+  // IMPORTANT: Strictly `network=solana` — never mix EVM networks and never pass `checks=no_honeypot`.
+  const res = await fetchCgJson<RawSearchPoolsResponse>(
+    env,
+    `/onchain/search/pools?query=${encodeURIComponent(trimmed)}&network=solana`,
+  );
+
+  let rwaSnapshot: RwaWhitelistSnapshot | null = null;
+  try {
+    rwaSnapshot = await env.SOLVELT_KV?.get<RwaWhitelistSnapshot>(RWA_KV_KEY, "json");
+  } catch {
+    rwaSnapshot = null;
+  }
+
+  const includedTokens = new Map<
+    string,
+    { address?: string; name?: string; symbol?: string; image_url?: string | null }
+  >();
+  for (const item of res.included ?? []) {
+    if (item.type !== "token" && !item.attributes?.address) continue;
+    if (item.id) {
+      includedTokens.set(item.id, item.attributes ?? {});
+    }
+    if (item.attributes?.address) {
+      includedTokens.set(`solana_${item.attributes.address}`, item.attributes);
+    }
+  }
+
+  const byMint = new Map<string, { item: TokenSearchResultItem; reserveNum: number }>();
+
+  for (const pool of res.data ?? []) {
+    const baseId = pool.relationships?.base_token?.data?.id?.trim() ?? "";
+    const inc = baseId ? includedTokens.get(baseId) : undefined;
+    const rawMint =
+      inc?.address?.trim() || (baseId.startsWith("solana_") ? baseId.slice("solana_".length) : "");
+    if (!rawMint || !isValidBase58Address(rawMint)) continue;
+
+    const reserveUsd = pool.attributes?.reserve_in_usd ?? null;
+    const reserveNum =
+      reserveUsd !== null && Number.isFinite(Number(reserveUsd)) ? Number(reserveUsd) : 0;
+
+    const existing = byMint.get(rawMint);
+    if (existing && existing.reserveNum >= reserveNum) {
+      continue;
+    }
+
+    const poolBaseName = pool.attributes?.name?.split("/")[0]?.trim() ?? "";
+    const symbol = inc?.symbol?.trim() || poolBaseName || rawMint.slice(0, 6);
+    const name = inc?.name?.trim() || symbol;
+    const priceUsd = pool.attributes?.base_token_price_usd ?? null;
+    const imageUrl = inc?.image_url ?? null;
+
+    const regulated = getRegulatedStablecoinIssuer(rawMint);
+    const rwaEntry =
+      rwaSnapshot?.byMint && Object.prototype.hasOwnProperty.call(rwaSnapshot.byMint, rawMint)
+        ? rwaSnapshot.byMint[rawMint]
+        : null;
+
+    const isVerifiedRwa = regulated !== null || rwaEntry !== null;
+    const issuerName = regulated?.issuerName ?? rwaEntry?.issuerName ?? null;
+
+    byMint.set(rawMint, {
+      reserveNum,
+      item: {
+        mint: rawMint,
+        symbol,
+        name,
+        priceUsd,
+        reserveUsd,
+        imageUrl,
+        isVerifiedRwa,
+        issuerName,
+      },
+    });
+  }
+
+  const results = Array.from(byMint.values())
+    .sort((a, b) => b.reserveNum - a.reserveNum)
+    .slice(0, 20)
+    .map((entry) => entry.item);
+
+  try {
+    await env.SOLVELT_KV?.put(cacheKey, JSON.stringify(results), {
+      expirationTtl: TOKEN_SEARCH_TTL_SECONDS,
+    });
+  } catch {
+    // Non-fatal.
+  }
+
+  return results;
+}
+

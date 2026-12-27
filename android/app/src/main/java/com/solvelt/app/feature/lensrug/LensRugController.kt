@@ -16,6 +16,7 @@ import java.util.Base64
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,19 +27,31 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates LensRug scanning, Share Sheet text/image mint extraction, `/v1/token/{mint}/xray`,
- * and slippage-capped (100 bps) Quick Buy via Jupiter Swap V2.
+ * Coordinates LensRug scanning, Share Sheet text/image mint extraction, live token search,
+ * persistent scan history/watchlist, `/v1/token/{mint}/xray`, and slippage-capped (100 bps)
+ * Quick Buy via Jupiter Swap V2.
  */
 class LensRugController(
     private val wallet: SolVeltWalletManager,
     private val api: SolVeltApiClient,
     private val scope: CoroutineScope,
+    appContext: Context? = null,
+    private val historyStore: LensRugHistoryStore? = appContext?.let(::LensRugHistoryStore),
 ) {
-    private val _state = MutableStateFlow(LensRugUiState())
+    private val effectiveHistoryStore: LensRugHistoryStore =
+        historyStore ?: LensRugHistoryStore(InMemoryLensRugHistoryPersistence())
+
+    private val _state = MutableStateFlow(
+        LensRugUiState(
+            recentScans = effectiveHistoryStore.recentScans.value,
+            watchlistMints = effectiveHistoryStore.watchlistMints.value,
+        ),
+    )
     val state: StateFlow<LensRugUiState> = _state.asStateFlow()
 
     private var xrayJob: Job? = null
     private var quickBuyJob: Job? = null
+    private var searchJob: Job? = null
 
     init {
         refreshRwaMarkets()
@@ -98,11 +111,14 @@ class LensRugController(
         xrayJob = scope.launch {
             try {
                 val xray = api.fetchTokenXray(cleaned)
+                effectiveHistoryStore.recordScan(xray.toHistoryItem())
                 _state.update {
                     it.copy(
                         xrayLoading = false,
                         xrayResult = xray,
                         xrayError = null,
+                        recentScans = effectiveHistoryStore.recentScans.value,
+                        watchlistMints = effectiveHistoryStore.watchlistMints.value,
                     )
                 }
             } catch (e: CancellationException) {
@@ -182,7 +198,111 @@ class LensRugController(
     }
 
     fun dismissError() {
-        _state.update { it.copy(xrayError = null, quickBuyError = null) }
+        _state.update { it.copy(xrayError = null, quickBuyError = null, searchError = null) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _state.update {
+                it.copy(
+                    searchQuery = "",
+                    searchResults = emptyList(),
+                    searchLoading = false,
+                    searchError = null,
+                )
+            }
+            return
+        }
+        if (trimmed.length < 2) {
+            _state.update {
+                it.copy(
+                    searchQuery = query,
+                    searchResults = emptyList(),
+                    searchLoading = false,
+                    searchError = null,
+                )
+            }
+            return
+        }
+
+        _state.update {
+            it.copy(
+                searchQuery = query,
+                searchLoading = true,
+                searchError = null,
+            )
+        }
+
+        searchJob = scope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
+            try {
+                val response = api.searchSolanaTokens(trimmed)
+                _state.update { current ->
+                    if (current.searchQuery.trim() != trimmed) {
+                        current
+                    } else {
+                        current.copy(
+                            searchResults = response.results,
+                            searchLoading = false,
+                            searchError = null,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { current ->
+                    if (current.searchQuery.trim() != trimmed) {
+                        current
+                    } else {
+                        current.copy(
+                            searchResults = emptyList(),
+                            searchLoading = false,
+                            searchError = e.message ?: "Token search failed.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _state.update {
+            it.copy(
+                searchQuery = "",
+                searchResults = emptyList(),
+                searchLoading = false,
+                searchError = null,
+            )
+        }
+    }
+
+    fun toggleWatchlist(item: LensRugHistoryItem) {
+        effectiveHistoryStore.toggleWatchlist(item)
+        _state.update {
+            it.copy(
+                recentScans = effectiveHistoryStore.recentScans.value,
+                watchlistMints = effectiveHistoryStore.watchlistMints.value,
+            )
+        }
+    }
+
+    fun toggleCurrentWatchlist() {
+        val xray = _state.value.xrayResult ?: return
+        toggleWatchlist(xray.toHistoryItem())
+    }
+
+    fun clearHistory() {
+        effectiveHistoryStore.clearHistory()
+        _state.update {
+            it.copy(
+                recentScans = effectiveHistoryStore.recentScans.value,
+                watchlistMints = effectiveHistoryStore.watchlistMints.value,
+            )
+        }
     }
 
     fun selectQuickBuyAmount(usdcAmount: Long) {
@@ -323,5 +443,9 @@ class LensRugController(
                 _state.update { it.copy(rwaMarketsLoading = false) }
             }
         }
+    }
+
+    private companion object {
+        const val SEARCH_DEBOUNCE_MS = 350L
     }
 }

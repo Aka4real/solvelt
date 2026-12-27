@@ -23,6 +23,7 @@ import com.solvelt.app.feature.account.AuthEntryMode
 import com.solvelt.app.feature.account.MerchantDraft
 import com.solvelt.app.feature.account.UserDraft
 import com.solvelt.app.feature.lensrug.LensRugController
+import com.solvelt.app.feature.lensrug.LensRugHistoryItem
 import com.solvelt.app.feature.lensrug.LensRugUiState
 import com.solvelt.app.feature.pulse.PulseController
 import com.solvelt.app.feature.pulse.PulseFormatter
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 /** State of the temporary "Test Devnet Sign & Broadcast" flow. */
 sealed interface TestTxState {
@@ -75,6 +77,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         wallet = wallet,
         api = api,
         scope = viewModelScope,
+        appContext = application.applicationContext,
     )
     private val pulse = PulseController(
         appContext = application.applicationContext,
@@ -249,6 +252,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         selectCluster(ClusterConfig.MAINNET)
         tapSettle.requestTreasurySweepQuote(ClusterConfig.MAINNET, connectedPubkey())
     }
+    fun toggleMerchantAutoWatch() = tapSettle.toggleMerchantAutoWatch()
+    fun switchClusterAndLoadPendingUri() {
+        val target = tapSettle.state.value.pendingClusterTarget ?: return
+        _testTx.value = TestTxState.Idle
+        viewModelScope.launch {
+            wallet.selectCluster(target)
+            yield()
+            tapSettle.consumePendingClusterUri(target, connectedPubkey())
+        }
+    }
 
     // LensRug & Android Share Sheet
     fun toggleLensRugScanner(expanded: Boolean) = lensRug.setScannerExpanded(expanded)
@@ -261,6 +274,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun triggerLensRugQuickBuy(host: ComponentActivity) =
         lensRug.quickBuyViaJupiterV2(host, cluster.value, connectedPubkey())
     fun dismissLensRugError() = lensRug.dismissError()
+    fun updateLensRugSearchQuery(query: String) = lensRug.updateSearchQuery(query)
+    fun clearLensRugSearch() = lensRug.clearSearch()
+    fun toggleLensRugWatchlist(item: LensRugHistoryItem) = lensRug.toggleWatchlist(item)
+    fun clearLensRugHistory() = lensRug.clearHistory()
 
     fun handleSharedText(rawText: String) {
         account.bypassAuthGateForDeepLink()
@@ -278,6 +295,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshPulse() = pulse.refresh()
     fun syncPulseWidget() = pulse.syncWidgetNow()
     fun dismissPulseError() = pulse.dismissError()
+    fun togglePulseHideBalances() = pulse.toggleHideBalances()
+    fun quickChargePos() {
+        _selectedTab.value = SolVeltTab.TapSettle
+        tapSettle.selectMode(TapSettleMode.MERCHANT, cluster.value, connectedPubkey())
+        tapSettle.setQrScannerVisible(false)
+    }
+    fun quickScanToken() {
+        _selectedTab.value = SolVeltTab.LensRug
+        lensRug.setScannerExpanded(true)
+    }
+    fun quickSweepRwa() {
+        _selectedTab.value = SolVeltTab.TapSettle
+        tapSettle.selectMode(TapSettleMode.MERCHANT, cluster.value, connectedPubkey())
+        tapSettle.setQrScannerVisible(false)
+        tapSettle.openTreasurySweep(cluster.value, connectedPubkey())
+    }
 
     fun openPulseTokenInLensRug(mint: String, sourceLabel: String) {
         _selectedTab.value = SolVeltTab.LensRug

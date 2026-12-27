@@ -143,6 +143,7 @@ internal fun MerchantModeContent(
     onExecuteMainnetSweep: () -> Unit = {},
     onExecuteDevnetVaultSweep: () -> Unit = {},
     onSwitchToMainnet: () -> Unit = {},
+    onToggleMerchantAutoWatch: () -> Unit = {},
 ) {
     var showCurrencyPicker by remember { mutableStateOf(false) }
     var showReceiptsSheet by remember { mutableStateOf(false) }
@@ -170,6 +171,7 @@ internal fun MerchantModeContent(
             records = uiState.receiptHistory,
             todayCount = uiState.todayVerifiedCount,
             todayUsdcTotal = uiState.todayVerifiedUsdcTotal,
+            cloudReceiptsSyncing = uiState.cloudReceiptsSyncing,
             onOpenTreasurySweep = {
                 showReceiptsSheet = false
                 onOpenTreasurySweep()
@@ -240,6 +242,7 @@ internal fun MerchantModeContent(
                     uiState = uiState,
                     onToggleSoundbox = onToggleSoundbox,
                     onTestSoundbox = onTestSoundbox,
+                    onToggleMerchantAutoWatch = onToggleMerchantAutoWatch,
                     onSimulateTapCheckout = onSimulateTapCheckout,
                     onExternalSigChange = onExternalSigChange,
                     onVerifyExternalSig = onVerifyExternalSig,
@@ -1420,6 +1423,7 @@ private fun MerchantActiveInvoiceView(
     uiState: TapSettleUiState,
     onToggleSoundbox: () -> Unit,
     onTestSoundbox: () -> Unit,
+    onToggleMerchantAutoWatch: () -> Unit,
     onSimulateTapCheckout: () -> Unit,
     onExternalSigChange: (String) -> Unit,
     onVerifyExternalSig: (String) -> Unit,
@@ -1429,12 +1433,17 @@ private fun MerchantActiveInvoiceView(
     val context = LocalContext.current
     var showCustomerPresent by remember { mutableStateOf(false) }
     var showExternalVerifier by remember { mutableStateOf(false) }
+    val canResumeAutoWatch = invoice.effectiveMerchantPubkey != null && invoice.stage == PaymentStage.CREATED
 
     if (showCustomerPresent) {
         CustomerPresentDialog(
             invoice = invoice,
             nfcActive = uiState.nfcBroadcastActive,
+            autoWatchActive = uiState.merchantAutoWatchActive,
+            autoWatchStatus = uiState.merchantAutoWatchStatus,
+            canResumeAutoWatch = canResumeAutoWatch,
             soundboxEnabled = uiState.soundboxEnabled,
+            onToggleAutoWatch = onToggleMerchantAutoWatch,
             onToggleSoundbox = onToggleSoundbox,
             onTestSoundbox = onTestSoundbox,
             onDismiss = { showCustomerPresent = false },
@@ -1572,23 +1581,36 @@ private fun MerchantActiveInvoiceView(
                     }
                 }
 
-                // 3-Button Utility Strip: Present | Share | Copy URI
+                // Live Automatic Incoming Payment Watcher Indicator
+                MerchantAutoWatchPill(
+                    active = uiState.merchantAutoWatchActive,
+                    statusText = uiState.merchantAutoWatchStatus,
+                    canResume = canResumeAutoWatch,
+                    onToggle = onToggleMerchantAutoWatch,
+                )
+
+                // Primary Production CTA: Present Fullscreen QR to Customer
+                Button(
+                    onClick = { showCustomerPresent = true },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp),
+                ) {
+                    QrScanGlyph(tint = cs.onPrimary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Present Fullscreen QR",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                // Utility Strip: Share | Copy URI
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = { showCustomerPresent = true },
-                        shapes = ButtonDefaults.shapes(),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        QrScanGlyph(tint = cs.primary, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Present", maxLines = 1)
-                    }
                     OutlinedButton(
                         onClick = {
                             sharePaymentRequest(
@@ -1627,21 +1649,25 @@ private fun MerchantActiveInvoiceView(
                     }
                 }
 
-                // Primary Demo / Tap Hand-Off CTA
-                Button(
+                // Secondary Self-Pay / Devnet Test Action
+                OutlinedButton(
                     onClick = onSimulateTapCheckout,
                     enabled = !uiState.isBusy,
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 54.dp),
+                        .heightIn(min = 48.dp),
                 ) {
-                    NfcWaveGlyph(tint = cs.onPrimary, modifier = Modifier.size(18.dp))
+                    NfcWaveGlyph(tint = cs.primary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Simulate Tap Checkout",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        text = if (invoice.cluster == ClusterConfig.DEVNET) {
+                            "Test Self-Pay (Devnet)"
+                        } else {
+                            "Pay on This Device"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
 
@@ -1700,6 +1726,111 @@ private fun MerchantActiveInvoiceView(
 }
 
 @Composable
+private fun MerchantAutoWatchPill(
+    active: Boolean,
+    statusText: String?,
+    canResume: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val sem = MaterialTheme.semantic
+    val pulse = rememberInfiniteTransition(label = "autoWatchPulse")
+    val dotAlpha by pulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "dotAlpha",
+    )
+    val dotScale by pulse.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "dotScale",
+    )
+
+    val containerColor = when {
+        active -> sem.successContainer.copy(alpha = 0.72f)
+        !canResume && statusText != null -> sem.warningContainer.copy(alpha = 0.65f)
+        else -> cs.surfaceContainerHigh
+    }
+    val contentColor = when {
+        active -> sem.onSuccessContainer
+        !canResume && statusText != null -> sem.onWarningContainer
+        else -> cs.onSurfaceVariant
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, contentColor.copy(alpha = 0.22f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier.size(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.size(14.dp)) {
+                    if (active) {
+                        drawCircle(
+                            color = contentColor.copy(alpha = 0.28f * dotAlpha),
+                            radius = (size.minDimension / 2f) * dotScale,
+                        )
+                    }
+                    drawCircle(
+                        color = if (active) contentColor.copy(alpha = 0.7f + 0.3f * dotAlpha) else contentColor.copy(alpha = 0.55f),
+                        radius = size.minDimension * 0.28f,
+                    )
+                }
+            }
+            Text(
+                text = statusText ?: if (active) "Listening on-chain…" else "Auto-watch paused",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (active || canResume) {
+                Surface(
+                    onClick = onToggle,
+                    modifier = Modifier.heightIn(min = 40.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    color = cs.surface.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, contentColor.copy(alpha = 0.3f)),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (active) "Pause" else "Resume",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = contentColor,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun NfcPulseRings(
     ringColor: Color,
     modifier: Modifier = Modifier,
@@ -1729,7 +1860,11 @@ private fun NfcPulseRings(
 private fun CustomerPresentDialog(
     invoice: TapSettleInvoice,
     nfcActive: Boolean,
+    autoWatchActive: Boolean,
+    autoWatchStatus: String?,
+    canResumeAutoWatch: Boolean,
     soundboxEnabled: Boolean,
+    onToggleAutoWatch: () -> Unit,
     onToggleSoundbox: () -> Unit,
     onTestSoundbox: () -> Unit,
     onDismiss: () -> Unit,
@@ -1753,7 +1888,7 @@ private fun CustomerPresentDialog(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 InvoiceMerchantBrandingBanner(
                     profile = invoice.merchantProfile,
@@ -1801,7 +1936,7 @@ private fun CustomerPresentDialog(
 
                 QrCodeCanvas(
                     content = invoice.solanaPayUri,
-                    sizeDp = 246.dp,
+                    sizeDp = 240.dp,
                 )
 
                 Text(
@@ -1813,6 +1948,13 @@ private fun CustomerPresentDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant,
                     textAlign = TextAlign.Center,
+                )
+
+                MerchantAutoWatchPill(
+                    active = autoWatchActive,
+                    statusText = autoWatchStatus,
+                    canResume = canResumeAutoWatch,
+                    onToggle = onToggleAutoWatch,
                 )
 
                 Row(
@@ -1951,12 +2093,19 @@ private fun DailyRegisterStrip(
     }
 }
 
+private enum class LedgerClusterFilter(val label: String) {
+    ALL("All"),
+    MAINNET("Mainnet"),
+    DEVNET("Devnet"),
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun VerifiedReceiptsSheet(
     records: List<VerifiedReceiptRecord>,
     todayCount: Int,
     todayUsdcTotal: Double,
+    cloudReceiptsSyncing: Boolean = false,
     onOpenTreasurySweep: () -> Unit,
     onClearAll: () -> Unit,
     onDismiss: () -> Unit,
@@ -1966,6 +2115,55 @@ private fun VerifiedReceiptsSheet(
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
+    var searchQuery by remember { mutableStateOf("") }
+    var clusterFilter by remember { mutableStateOf(LedgerClusterFilter.ALL) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    val filteredRecords = remember(records, searchQuery, clusterFilter) {
+        val q = searchQuery.trim()
+        records.filter { rec ->
+            val matchesCluster = when (clusterFilter) {
+                LedgerClusterFilter.ALL -> true
+                LedgerClusterFilter.MAINNET -> rec.cluster.startsWith("mainnet", ignoreCase = true)
+                LedgerClusterFilter.DEVNET -> rec.cluster.equals("devnet", ignoreCase = true)
+            }
+            if (!matchesCluster) return@filter false
+            if (q.isEmpty()) return@filter true
+            rec.invoiceId.contains(q, ignoreCase = true) ||
+                rec.itemNote.contains(q, ignoreCase = true) ||
+                rec.merchantLabel.contains(q, ignoreCase = true) ||
+                (rec.merchantProfile?.businessName?.contains(q, ignoreCase = true) == true) ||
+                rec.signature.contains(q, ignoreCase = true)
+        }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear Device Ledger?") },
+            text = {
+                Text(
+                    "Clears this device's ledger history. Cloud-synced receipts remain stored in your account.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirm = false
+                        onClearAll()
+                    },
+                ) {
+                    Text("Clear History", color = cs.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
@@ -2009,6 +2207,20 @@ private fun VerifiedReceiptsSheet(
                 }
             }
 
+            if (cloudReceiptsSyncing) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LoadingIndicator(modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "Syncing cloud ledger…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+
             if (records.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2017,7 +2229,8 @@ private fun VerifiedReceiptsSheet(
                     OutlinedButton(
                         onClick = {
                             scope.launch {
-                                ReceiptCsvExporter.exportAndShareCsv(context, records)
+                                val target = filteredRecords.ifEmpty { records }
+                                ReceiptCsvExporter.exportAndShareCsv(context, target)
                                     .onFailure { err ->
                                         Toast.makeText(
                                             context,
@@ -2050,10 +2263,42 @@ private fun VerifiedReceiptsSheet(
                         Text("Sweep RWA", maxLines = 1)
                     }
                     TextButton(
-                        onClick = onClearAll,
+                        onClick = { showClearConfirm = true },
                         modifier = Modifier.heightIn(min = 44.dp),
                     ) {
                         Text("Clear", color = cs.error)
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    placeholder = { Text("Search invoice, note, merchant, tx…") },
+                    leadingIcon = {
+                        SearchInspectGlyph(tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            TextButton(onClick = { searchQuery = "" }) {
+                                Text("Clear", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    },
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LedgerClusterFilter.entries.forEach { filter ->
+                        FilterChip(
+                            selected = clusterFilter == filter,
+                            onClick = { clusterFilter = filter },
+                            label = { Text(filter.label) },
+                        )
                     }
                 }
             }
@@ -2071,8 +2316,21 @@ private fun VerifiedReceiptsSheet(
                         color = cs.onSurfaceVariant,
                     )
                 }
+            } else if (filteredRecords.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = cs.surfaceContainerLow,
+                ) {
+                    Text(
+                        text = "No receipts match your search or cluster filter.",
+                        modifier = Modifier.padding(18.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
             } else {
-                records.forEach { rec ->
+                filteredRecords.forEach { rec ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),

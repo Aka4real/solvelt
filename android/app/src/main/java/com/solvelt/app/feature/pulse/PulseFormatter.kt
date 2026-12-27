@@ -1,6 +1,8 @@
 package com.solvelt.app.feature.pulse
 
 import com.solvelt.app.core.solana.SolanaPda
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -112,6 +114,44 @@ object PulseFormatter {
             }
         }
         return null
+    }
+
+    const val HIDDEN_BALANCE_MASK = "••••••"
+
+    fun maskIfHidden(value: String, hidden: Boolean): String =
+        if (hidden) HIDDEN_BALANCE_MASK else value
+
+    /**
+     * Formats a token balance string for display, falling back to `balanceRaw / 10^decimals`
+     * whenever `balance` is null, blank, or unparseable.
+     */
+    fun formatTokenBalance(
+        balance: String?,
+        balanceRaw: String?,
+        decimals: Int,
+        maxFractionDigits: Int = 4,
+    ): String {
+        val parsed = balance?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            runCatching { BigDecimal(raw) }.getOrNull()
+        } ?: balanceRaw?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            runCatching { BigDecimal(raw).movePointLeft(decimals.coerceAtLeast(0)) }.getOrNull()
+        } ?: return "—"
+
+        if (parsed.compareTo(BigDecimal.ZERO) == 0) return "0"
+        val fractionDigits = maxFractionDigits.coerceAtLeast(0)
+        val absVal = parsed.abs()
+        val threshold = BigDecimal.ONE.movePointLeft(fractionDigits)
+        if (absVal > BigDecimal.ZERO && absVal < threshold) {
+            val formattedThreshold = threshold.stripTrailingZeros().toPlainString()
+            return if (parsed.signum() < 0) ">-$formattedThreshold" else "<$formattedThreshold"
+        }
+
+        val formatter = NumberFormat.getNumberInstance(Locale.US).apply {
+            minimumFractionDigits = 0
+            maximumFractionDigits = fractionDigits
+            roundingMode = RoundingMode.DOWN
+        }
+        return formatter.format(parsed)
     }
 
     fun isPulseHomeUri(rawUri: String?): Boolean {

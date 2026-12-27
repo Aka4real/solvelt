@@ -93,6 +93,38 @@ class TapSettleReceiptStore(
         runCatching { persistence.saveRaw(json.encodeToString(next)) }
     }
 
+    fun mergeRemoteReceipts(remote: List<VerifiedReceiptRecord>) {
+        if (remote.isEmpty()) return
+        val bySig = LinkedHashMap<String, VerifiedReceiptRecord>()
+        for (local in _records.value) {
+            if (local.signature.isNotBlank()) {
+                bySig[local.signature] = local
+            }
+        }
+        for (incoming in remote) {
+            if (incoming.signature.isBlank()) continue
+            val existing = bySig[incoming.signature]
+            bySig[incoming.signature] = if (existing != null) {
+                incoming.copy(
+                    fiatDisplay = incoming.fiatDisplay.ifBlank { existing.fiatDisplay },
+                    subtotalFiatDisplay = incoming.subtotalFiatDisplay.ifBlank { existing.subtotalFiatDisplay },
+                    taxFiatDisplay = incoming.taxFiatDisplay.ifBlank { existing.taxFiatDisplay },
+                    merchantLabel = incoming.merchantLabel.ifBlank { existing.merchantLabel },
+                    explorerUrl = incoming.explorerUrl.ifBlank { existing.explorerUrl },
+                    itemNote = incoming.itemNote.ifBlank { existing.itemNote },
+                    merchantProfile = incoming.merchantProfile ?: existing.merchantProfile,
+                )
+            } else {
+                incoming
+            }
+        }
+        val next = bySig.values
+            .sortedByDescending { it.verifiedAtEpochMs }
+            .take(maxEntries.coerceAtLeast(1))
+        _records.value = next
+        runCatching { persistence.saveRaw(json.encodeToString(next)) }
+    }
+
     fun clearAll() {
         _records.value = emptyList()
         runCatching { persistence.saveRaw("[]") }

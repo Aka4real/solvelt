@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -13,7 +12,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +29,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LoadingIndicator
@@ -49,13 +44,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,9 +59,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,6 +78,7 @@ import com.solvelt.app.feature.account.AuthSessionState
 import com.solvelt.app.feature.account.MerchantDraft
 import com.solvelt.app.feature.account.SettingsScreen
 import com.solvelt.app.feature.account.UserDraft
+import com.solvelt.app.feature.lensrug.LensRugHistoryItem
 import com.solvelt.app.feature.lensrug.LensRugScreen
 import com.solvelt.app.feature.lensrug.LensRugUiState
 import com.solvelt.app.feature.pulse.PulseScreen
@@ -98,7 +92,6 @@ import com.solvelt.app.ui.components.LensRugIcon
 import com.solvelt.app.ui.components.PulseIcon
 import com.solvelt.app.ui.components.SettingsIcon
 import com.solvelt.app.ui.components.TapSettleIcon
-import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.SolVeltTheme
 import com.solvelt.app.ui.theme.semantic
 import kotlinx.coroutines.delay
@@ -153,6 +146,8 @@ data class TapSettleCallbacks(
     val onExecuteMainnetSweep: () -> Unit = {},
     val onExecuteDevnetVaultSweep: () -> Unit = {},
     val onSwitchToMainnet: () -> Unit = {},
+    val onSwitchClusterAndLoadPendingUri: () -> Unit = {},
+    val onToggleMerchantAutoWatch: () -> Unit = {},
 )
 
 data class LensRugCallbacks(
@@ -165,6 +160,10 @@ data class LensRugCallbacks(
     val onSelectQuickBuyAmount: (Long) -> Unit = {},
     val onQuickBuyClick: () -> Unit = {},
     val onDismissError: () -> Unit = {},
+    val onSearchQueryChange: (String) -> Unit = {},
+    val onClearSearch: () -> Unit = {},
+    val onToggleWatchlist: (LensRugHistoryItem) -> Unit = {},
+    val onClearHistory: () -> Unit = {},
 )
 
 data class PulseCallbacks(
@@ -172,6 +171,10 @@ data class PulseCallbacks(
     val onOpenTokenInLensRug: (mint: String, sourceLabel: String) -> Unit = { _, _ -> },
     val onSyncWidget: () -> Unit = {},
     val onDismissError: () -> Unit = {},
+    val onToggleHideBalances: () -> Unit = {},
+    val onQuickChargePos: () -> Unit = {},
+    val onQuickScanToken: () -> Unit = {},
+    val onQuickSweepRwa: () -> Unit = {},
 )
 
 data class AccountCallbacks(
@@ -208,6 +211,7 @@ data class AccountCallbacks(
     val onClearMessages: () -> Unit = {},
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SolVeltApp(
     wallet: WalletUiState,
@@ -233,6 +237,10 @@ fun SolVeltApp(
 ) {
     val tabs = SolVeltTab.entries
     val motion = MaterialTheme.motionScheme
+    val tapSettleScroll = rememberScrollState()
+    val lensRugScroll = rememberScrollState()
+    val pulseScroll = rememberScrollState()
+    val settingsScroll = rememberScrollState()
     val connectedWalletPubkey = when (wallet) {
         is WalletUiState.Connected -> wallet.pubkey
         is WalletUiState.Signing -> wallet.pubkey
@@ -327,20 +335,26 @@ fun SolVeltApp(
         Column(
             modifier = Modifier
                 .padding(innerPadding)
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxSize(),
         ) {
             if (wallet is WalletUiState.Error) {
-                WalletErrorBanner(
-                    message = wallet.message,
-                    onDismiss = onDismissError,
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                ) {
+                    WalletErrorBanner(
+                        message = wallet.message,
+                        onDismiss = onDismissError,
+                    )
+                }
             }
 
             AnimatedContent(
                 targetState = selectedTab,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
                 transitionSpec = {
                     val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
                     (fadeIn(motion.fastEffectsSpec()) +
@@ -350,66 +364,87 @@ fun SolVeltApp(
                 },
                 label = "tabContent",
             ) { tab ->
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    when (tab) {
-                        SolVeltTab.TapSettle -> {
-                            TapSettleScreen(
-                                uiState = tapSettle,
-                                cluster = cluster,
-                                wallet = wallet,
-                                onConnect = onConnect,
-                                onSelectMode = tapSettleCallbacks.onSelectMode,
-                                onRefreshRates = tapSettleCallbacks.onRefreshRates,
-                                onSelectCurrency = tapSettleCallbacks.onSelectCurrency,
-                                onKeypadPress = tapSettleCallbacks.onKeypadPress,
-                                onSelectPreset = tapSettleCallbacks.onSelectPreset,
-                                onSelectMerchantMode = tapSettleCallbacks.onSelectMerchantMode,
-                                onCustomMerchantChange = tapSettleCallbacks.onCustomMerchantChange,
-                                onCreateInvoice = tapSettleCallbacks.onCreateInvoice,
-                                onSimulateTapCheckout = tapSettleCallbacks.onSimulateTapCheckout,
-                                onOpenQrScanner = tapSettleCallbacks.onOpenQrScanner,
-                                onDismissQrScanner = tapSettleCallbacks.onDismissQrScanner,
-                                onManualUriChange = tapSettleCallbacks.onManualUriChange,
-                                onIngestUri = tapSettleCallbacks.onIngestUri,
-                                onRefreshBuyerTokens = tapSettleCallbacks.onRefreshBuyerTokens,
-                                onSelectBuyerToken = tapSettleCallbacks.onSelectBuyerToken,
-                                onVerifyTokenInLensRug = tapSettleCallbacks.onVerifyTokenInLensRug,
-                                onSwitchToDemoMerchant = tapSettleCallbacks.onSwitchToDemoMerchant,
-                                onRequestQuote = tapSettleCallbacks.onRequestQuote,
-                                onPayInvoice = tapSettleCallbacks.onPayInvoice,
-                                onExternalSigChange = tapSettleCallbacks.onExternalSigChange,
-                                onVerifyExternalSig = tapSettleCallbacks.onVerifyExternalSig,
-                                onRetryVerify = tapSettleCallbacks.onRetryVerify,
-                                onResetInvoice = tapSettleCallbacks.onResetInvoice,
-                                onDismissError = tapSettleCallbacks.onDismissError,
-                                onSelectTipPercent = tapSettleCallbacks.onSelectTipPercent,
-                                onSelectSplitCount = tapSettleCallbacks.onSelectSplitCount,
-                                onItemNoteChange = tapSettleCallbacks.onItemNoteChange,
-                                onClearReceiptHistory = tapSettleCallbacks.onClearReceiptHistory,
-                                onOpenMerchantSettings = tapSettleCallbacks.onOpenMerchantSettings,
-                                onToggleSoundbox = tapSettleCallbacks.onToggleSoundbox,
-                                onTestSoundbox = tapSettleCallbacks.onTestSoundbox,
-                                onSelectPosInputMode = tapSettleCallbacks.onSelectPosInputMode,
-                                onIncrementCartItem = tapSettleCallbacks.onIncrementCartItem,
-                                onDecrementCartItem = tapSettleCallbacks.onDecrementCartItem,
-                                onClearCart = tapSettleCallbacks.onClearCart,
-                                onAddCatalogItem = tapSettleCallbacks.onAddCatalogItem,
-                                onUpdateCatalogItem = tapSettleCallbacks.onUpdateCatalogItem,
-                                onDeleteCatalogItem = tapSettleCallbacks.onDeleteCatalogItem,
-                                onResetCatalogDefaults = tapSettleCallbacks.onResetCatalogDefaults,
-                                onOpenTreasurySweep = tapSettleCallbacks.onOpenTreasurySweep,
-                                onDismissTreasurySweep = tapSettleCallbacks.onDismissTreasurySweep,
-                                onSelectSweepAsset = tapSettleCallbacks.onSelectSweepAsset,
-                                onSelectSweepPercent = tapSettleCallbacks.onSelectSweepPercent,
-                                onSweepAmountChange = tapSettleCallbacks.onSweepAmountChange,
-                                onRefreshSweepQuote = tapSettleCallbacks.onRefreshSweepQuote,
-                                onExecuteMainnetSweep = tapSettleCallbacks.onExecuteMainnetSweep,
-                                onExecuteDevnetVaultSweep = tapSettleCallbacks.onExecuteDevnetVaultSweep,
-                                onSwitchToMainnet = tapSettleCallbacks.onSwitchToMainnet,
-                            )
-                            CollapsibleDevnetTestCard(cluster, wallet, testTx, onTestSignAndBroadcast)
+                when (tab) {
+                    SolVeltTab.TapSettle -> {
+                        PullToRefreshBox(
+                            isRefreshing = tapSettle.ratesLoading,
+                            onRefresh = tapSettleCallbacks.onRefreshRates,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(tapSettleScroll)
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                TapSettleScreen(
+                                    uiState = tapSettle,
+                                    cluster = cluster,
+                                    wallet = wallet,
+                                    onConnect = onConnect,
+                                    onSelectMode = tapSettleCallbacks.onSelectMode,
+                                    onRefreshRates = tapSettleCallbacks.onRefreshRates,
+                                    onSelectCurrency = tapSettleCallbacks.onSelectCurrency,
+                                    onKeypadPress = tapSettleCallbacks.onKeypadPress,
+                                    onSelectPreset = tapSettleCallbacks.onSelectPreset,
+                                    onSelectMerchantMode = tapSettleCallbacks.onSelectMerchantMode,
+                                    onCustomMerchantChange = tapSettleCallbacks.onCustomMerchantChange,
+                                    onCreateInvoice = tapSettleCallbacks.onCreateInvoice,
+                                    onSimulateTapCheckout = tapSettleCallbacks.onSimulateTapCheckout,
+                                    onOpenQrScanner = tapSettleCallbacks.onOpenQrScanner,
+                                    onDismissQrScanner = tapSettleCallbacks.onDismissQrScanner,
+                                    onManualUriChange = tapSettleCallbacks.onManualUriChange,
+                                    onIngestUri = tapSettleCallbacks.onIngestUri,
+                                    onRefreshBuyerTokens = tapSettleCallbacks.onRefreshBuyerTokens,
+                                    onSelectBuyerToken = tapSettleCallbacks.onSelectBuyerToken,
+                                    onVerifyTokenInLensRug = tapSettleCallbacks.onVerifyTokenInLensRug,
+                                    onSwitchToDemoMerchant = tapSettleCallbacks.onSwitchToDemoMerchant,
+                                    onRequestQuote = tapSettleCallbacks.onRequestQuote,
+                                    onPayInvoice = tapSettleCallbacks.onPayInvoice,
+                                    onExternalSigChange = tapSettleCallbacks.onExternalSigChange,
+                                    onVerifyExternalSig = tapSettleCallbacks.onVerifyExternalSig,
+                                    onRetryVerify = tapSettleCallbacks.onRetryVerify,
+                                    onResetInvoice = tapSettleCallbacks.onResetInvoice,
+                                    onDismissError = tapSettleCallbacks.onDismissError,
+                                    onSelectTipPercent = tapSettleCallbacks.onSelectTipPercent,
+                                    onSelectSplitCount = tapSettleCallbacks.onSelectSplitCount,
+                                    onItemNoteChange = tapSettleCallbacks.onItemNoteChange,
+                                    onClearReceiptHistory = tapSettleCallbacks.onClearReceiptHistory,
+                                    onOpenMerchantSettings = tapSettleCallbacks.onOpenMerchantSettings,
+                                    onToggleSoundbox = tapSettleCallbacks.onToggleSoundbox,
+                                    onTestSoundbox = tapSettleCallbacks.onTestSoundbox,
+                                    onSelectPosInputMode = tapSettleCallbacks.onSelectPosInputMode,
+                                    onIncrementCartItem = tapSettleCallbacks.onIncrementCartItem,
+                                    onDecrementCartItem = tapSettleCallbacks.onDecrementCartItem,
+                                    onClearCart = tapSettleCallbacks.onClearCart,
+                                    onAddCatalogItem = tapSettleCallbacks.onAddCatalogItem,
+                                    onUpdateCatalogItem = tapSettleCallbacks.onUpdateCatalogItem,
+                                    onDeleteCatalogItem = tapSettleCallbacks.onDeleteCatalogItem,
+                                    onResetCatalogDefaults = tapSettleCallbacks.onResetCatalogDefaults,
+                                    onOpenTreasurySweep = tapSettleCallbacks.onOpenTreasurySweep,
+                                    onDismissTreasurySweep = tapSettleCallbacks.onDismissTreasurySweep,
+                                    onSelectSweepAsset = tapSettleCallbacks.onSelectSweepAsset,
+                                    onSelectSweepPercent = tapSettleCallbacks.onSelectSweepPercent,
+                                    onSweepAmountChange = tapSettleCallbacks.onSweepAmountChange,
+                                    onRefreshSweepQuote = tapSettleCallbacks.onRefreshSweepQuote,
+                                    onExecuteMainnetSweep = tapSettleCallbacks.onExecuteMainnetSweep,
+                                    onExecuteDevnetVaultSweep = tapSettleCallbacks.onExecuteDevnetVaultSweep,
+                                    onSwitchToMainnet = tapSettleCallbacks.onSwitchToMainnet,
+                                    onSwitchClusterAndLoadPendingUri = tapSettleCallbacks.onSwitchClusterAndLoadPendingUri,
+                                    onToggleMerchantAutoWatch = tapSettleCallbacks.onToggleMerchantAutoWatch,
+                                )
+                            }
                         }
-                        SolVeltTab.LensRug -> {
+                    }
+                    SolVeltTab.LensRug -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(lensRugScroll)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             LensRugScreen(
                                 uiState = lensRug,
                                 cluster = cluster,
@@ -423,22 +458,52 @@ fun SolVeltApp(
                                 onSelectQuickBuyAmount = lensRugCallbacks.onSelectQuickBuyAmount,
                                 onQuickBuyClick = lensRugCallbacks.onQuickBuyClick,
                                 onDismissError = lensRugCallbacks.onDismissError,
+                                onSearchQueryChange = lensRugCallbacks.onSearchQueryChange,
+                                onClearSearch = lensRugCallbacks.onClearSearch,
+                                onToggleWatchlist = lensRugCallbacks.onToggleWatchlist,
+                                onClearHistory = lensRugCallbacks.onClearHistory,
                             )
                         }
-                        SolVeltTab.Pulse -> {
-                            PulseScreen(
-                                uiState = pulse,
-                                wallet = wallet,
-                                cluster = cluster,
-                                userProfile = account.activeUser,
-                                onConnect = onConnect,
-                                onRefresh = pulseCallbacks.onRefresh,
-                                onOpenTokenInLensRug = pulseCallbacks.onOpenTokenInLensRug,
-                                onSyncWidget = pulseCallbacks.onSyncWidget,
-                                onDismissError = pulseCallbacks.onDismissError,
-                            )
+                    }
+                    SolVeltTab.Pulse -> {
+                        PullToRefreshBox(
+                            isRefreshing = pulse.refreshing,
+                            onRefresh = pulseCallbacks.onRefresh,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(pulseScroll)
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                PulseScreen(
+                                    uiState = pulse,
+                                    wallet = wallet,
+                                    cluster = cluster,
+                                    userProfile = account.activeUser,
+                                    onConnect = onConnect,
+                                    onRefresh = pulseCallbacks.onRefresh,
+                                    onOpenTokenInLensRug = pulseCallbacks.onOpenTokenInLensRug,
+                                    onSyncWidget = pulseCallbacks.onSyncWidget,
+                                    onDismissError = pulseCallbacks.onDismissError,
+                                    onToggleHideBalances = pulseCallbacks.onToggleHideBalances,
+                                    onQuickChargePos = pulseCallbacks.onQuickChargePos,
+                                    onQuickScanToken = pulseCallbacks.onQuickScanToken,
+                                    onQuickSweepRwa = pulseCallbacks.onQuickSweepRwa,
+                                )
+                            }
                         }
-                        SolVeltTab.Settings -> {
+                    }
+                    SolVeltTab.Settings -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(settingsScroll)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             SettingsScreen(
                                 uiState = account,
                                 cluster = cluster,
@@ -460,6 +525,9 @@ fun SolVeltApp(
                                 onSaveMerchantProfile = accountCallbacks.onSaveMerchantProfile,
                                 onChangePassword = accountCallbacks.onChangePassword,
                                 onClearMessages = accountCallbacks.onClearMessages,
+                                testTx = testTx,
+                                walletConnected = wallet is WalletUiState.Connected,
+                                onTestSignAndBroadcast = onTestSignAndBroadcast,
                             )
                         }
                     }
@@ -729,120 +797,6 @@ private fun WalletErrorBanner(
             Spacer(Modifier.width(8.dp))
             TextButton(onClick = onDismiss) {
                 Text("Dismiss")
-            }
-        }
-    }
-}
-
-@Composable
-private fun CollapsibleDevnetTestCard(
-    cluster: ClusterConfig,
-    wallet: WalletUiState,
-    testTx: TestTxState,
-    onRun: () -> Unit,
-) {
-    if (cluster != ClusterConfig.DEVNET && testTx == TestTxState.Idle) return
-    var expanded by rememberSaveable { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        TextButton(
-            onClick = { expanded = !expanded },
-            modifier = Modifier.align(Alignment.Start),
-        ) {
-            Text(
-                text = if (expanded) "Hide Wallet Spine Diagnostic" else "Wallet Spine Diagnostic (Devnet 0.0001 SOL)",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (expanded || testTx != TestTxState.Idle) {
-            DevnetTestCard(cluster, wallet, testTx, onRun)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun DevnetTestCard(
-    cluster: ClusterConfig,
-    wallet: WalletUiState,
-    testTx: TestTxState,
-    onRun: () -> Unit,
-) {
-    val uriHandler = LocalUriHandler.current
-    val canRun = cluster == ClusterConfig.DEVNET &&
-        wallet is WalletUiState.Connected &&
-        testTx !is TestTxState.Working
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("Wallet spine check", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "Sends 0.0001 SOL from your wallet to itself on Devnet, signed with signTransactions and broadcast by the app.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = onRun,
-                shapes = ButtonDefaults.shapes(),
-                enabled = canRun,
-            ) {
-                Text("Test Devnet Sign & Broadcast")
-            }
-            if (cluster != ClusterConfig.DEVNET) {
-                Text(
-                    "Switch to Devnet Sandbox to run this test.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            when (testTx) {
-                TestTxState.Idle -> Unit
-                is TestTxState.Working -> Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    LoadingIndicator(modifier = Modifier.size(24.dp))
-                    Text(testTx.step, style = MaterialTheme.typography.bodySmall)
-                }
-                is TestTxState.Failure -> Text(
-                    testTx.message,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                is TestTxState.Success -> {
-                    Text(
-                        "Submitted. Signature:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.semantic.success,
-                    )
-                    Text(
-                        text = testTx.signature,
-                        color = MaterialTheme.colorScheme.primary,
-                        textDecoration = TextDecoration.Underline,
-                        style = SolVeltTextStyles.Address,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { uriHandler.openUri(testTx.explorerUrl) },
-                    )
-                }
             }
         }
     }

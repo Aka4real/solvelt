@@ -30,14 +30,20 @@ import {
   getLatestBlockhash,
   getMerchantUsdcBalanceRaw,
   getParsedTransaction,
+  getSignaturesForAddress,
   getSolBalanceLamports,
 } from "../services/solanaRpc.js";
-import { buildSolDirectTxBase64, buildUsdcDirectTxBase64 } from "../services/txBuilder.js";
-import type { Env, RouteMode } from "../types.js";
+import {
+  buildSolDirectTxBase64,
+  buildUsdcDirectTxBase64,
+  deriveAssociatedTokenAddress,
+} from "../services/txBuilder.js";
+import type { Cluster, Env, RouteMode } from "../types.js";
 
 export const posRoutes = new Hono<{ Bindings: Env }>();
 
 const LIQUID_TOKENS_DEVNET_TTL_SECONDS = 30;
+const CLAIMED_RECEIPT_KV_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 interface QuoteBody {
   invoiceId?: string;
@@ -54,6 +60,7 @@ interface ExecuteBody {
   requestId?: string | null;
   routeMode?: RouteMode;
   cluster?: string;
+  lastValidBlockHeight?: string | number | null;
 }
 
 interface VerifyReceiptBody {
@@ -62,6 +69,132 @@ interface VerifyReceiptBody {
   expectedMint?: string;
   minExpectedAtomic?: string;
   cluster?: string;
+  invoiceId?: string | null;
+  createdAfterEpochSec?: number | null;
+}
+
+interface FindPaymentBody {
+  merchantPubkey?: string;
+  expectedMint?: string;
+  minExpectedAtomic?: string;
+  invoiceId?: string | null;
+  createdAfterEpochSec?: number | null;
+  cluster?: string;
+}
+
+interface ClaimedReceiptRecord {
+  invoiceId: string;
+  cluster: Cluster;
+  merchantPubkey: string;
+  expectedMint: string;
+  receivedAtomic: string;
+  claimedAt: string;
+}
+
+function parseOptionalEpochSec(raw: unknown): { ok: true; value: number | null } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    return { ok: false };
+  }
+  return { ok: true, value: raw };
+}
+
+function normalizeOptionalInvoiceId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 128);
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+async function getClaimedReceiptInvoiceId(
+  env: Env,
+  cluster: Cluster,
+  signature: string,
+): Promise<string | null> {
+  if (env.SOLVELT_DB) {
+    const row = await env.SOLVELT_DB
+      .prepare("SELECT invoice_id FROM claimed_receipts WHERE signature = ? LIMIT 1")
+      .bind(signature)
+      .first<{ invoice_id: string }>();
+    return row?.invoice_id ?? null;
+  }
+  try {
+    const existing = await env.SOLVELT_KV?.get<ClaimedReceiptRecord>(
+      `claimed-receipt:${cluster}:${signature}`,
+      "json",
+    );
+    return existing?.invoiceId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function claimReceiptAtomic(
+  env: Env,
+  params: {
+    signature: string;
+    cluster: Cluster;
+    invoiceId: string;
+    merchantPubkey: string;
+    expectedMint: string;
+    receivedAtomic: string;
+  },
+): Promise<{ ok: true; claimedInvoiceId: string } | { ok: false; claimedInvoiceId: string }> {
+  const claimedAt = new Date().toISOString();
+  if (env.SOLVELT_DB) {
+    const insertRes = await env.SOLVELT_DB
+      .prepare(
+        `INSERT OR IGNORE INTO claimed_receipts (
+          signature, cluster, invoice_id, merchant_pubkey, expected_mint, received_atomic, claimed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        params.signature,
+        params.cluster,
+        params.invoiceId,
+        params.merchantPubkey,
+        params.expectedMint,
+        params.receivedAtomic,
+        claimedAt,
+      )
+      .run();
+    if ((insertRes.meta?.changes ?? 0) === 1) {
+      return { ok: true, claimedInvoiceId: params.invoiceId };
+    }
+    const existing = await env.SOLVELT_DB
+      .prepare("SELECT invoice_id FROM claimed_receipts WHERE signature = ? LIMIT 1")
+      .bind(params.signature)
+      .first<{ invoice_id: string }>();
+    const ownerInvoice = existing?.invoice_id ?? "";
+    if (ownerInvoice === params.invoiceId) {
+      return { ok: true, claimedInvoiceId: ownerInvoice };
+    }
+    return { ok: false, claimedInvoiceId: ownerInvoice || "another invoice" };
+  }
+
+  const kvKey = `claimed-receipt:${params.cluster}:${params.signature}`;
+  try {
+    const existing = await env.SOLVELT_KV?.get<ClaimedReceiptRecord>(kvKey, "json");
+    if (existing && existing.invoiceId) {
+      if (existing.invoiceId === params.invoiceId) {
+        return { ok: true, claimedInvoiceId: existing.invoiceId };
+      }
+      return { ok: false, claimedInvoiceId: existing.invoiceId };
+    }
+    const record: ClaimedReceiptRecord = {
+      invoiceId: params.invoiceId,
+      cluster: params.cluster,
+      merchantPubkey: params.merchantPubkey,
+      expectedMint: params.expectedMint,
+      receivedAtomic: params.receivedAtomic,
+      claimedAt,
+    };
+    await env.SOLVELT_KV?.put(kvKey, JSON.stringify(record), {
+      expirationTtl: CLAIMED_RECEIPT_KV_TTL_SECONDS,
+    });
+  } catch {
+    // Non-fatal fallback if KV is temporarily unavailable.
+  }
+  return { ok: true, claimedInvoiceId: params.invoiceId };
 }
 
 function estimateInputAmountAtomic(params: {
@@ -240,6 +373,7 @@ posRoutes.post("/v1/pos/quote", async (c) => {
         amountAtomic: targetUsdcAtomic,
         blockhash,
         lastValidBlockHeight,
+        memo: invoiceId,
       });
       return c.json({
         invoiceId,
@@ -302,6 +436,7 @@ posRoutes.post("/v1/pos/quote", async (c) => {
         lamports,
         blockhash,
         lastValidBlockHeight,
+        memo: invoiceId,
       });
 
       return c.json({
@@ -498,9 +633,17 @@ posRoutes.post("/v1/pos/execute", async (c) => {
       return c.json({ error: "requestId is required for JUP_V2_EXACT_IN execute" }, 400);
     }
 
+    const lastValidBlockHeight =
+      body.lastValidBlockHeight !== undefined &&
+      body.lastValidBlockHeight !== null &&
+      String(body.lastValidBlockHeight).trim().length > 0
+        ? String(body.lastValidBlockHeight).trim()
+        : undefined;
+
     const res = await executeJupiterV2Order(c.env, {
       signedTransaction: signedTxBase64,
       requestId,
+      lastValidBlockHeight,
     });
     if (!res.ok) {
       return c.json({ error: res.error }, res.status as 502);
@@ -557,6 +700,8 @@ posRoutes.post("/v1/pos/verify-receipt", async (c) => {
   const merchantPubkey = body.merchantPubkey?.trim() ?? "";
   const expectedMint = body.expectedMint?.trim() || usdcMintForCluster(cluster);
   const minExpectedAtomic = body.minExpectedAtomic?.trim() ?? "";
+  const invoiceId = normalizeOptionalInvoiceId(body.invoiceId);
+  const createdAfterRes = parseOptionalEpochSec(body.createdAfterEpochSec);
 
   if (!isValidBase58Signature(signature)) {
     return c.json({ error: "Invalid Solana transaction signature" }, 400);
@@ -570,6 +715,9 @@ posRoutes.post("/v1/pos/verify-receipt", async (c) => {
   if (!/^\d+$/.test(minExpectedAtomic) || BigInt(minExpectedAtomic) <= 0n) {
     return c.json({ error: "minExpectedAtomic must be a positive integer string" }, 400);
   }
+  if (!createdAfterRes.ok) {
+    return c.json({ error: "createdAfterEpochSec must be a positive finite number" }, 400);
+  }
 
   try {
     const tx = await getParsedTransaction(c.env, cluster, signature);
@@ -579,8 +727,136 @@ posRoutes.post("/v1/pos/verify-receipt", async (c) => {
       expectedMint,
       minExpectedAtomic,
       cluster,
+      createdAfterEpochSec: createdAfterRes.value,
     });
+
+    if (receipt.status === "PAID" && invoiceId) {
+      const claim = await claimReceiptAtomic(c.env, {
+        signature,
+        cluster,
+        invoiceId,
+        merchantPubkey,
+        expectedMint,
+        receivedAtomic: receipt.receivedAtomic,
+      });
+      if (!claim.ok) {
+        return c.json({
+          ...receipt,
+          status: "REPLAYED" as const,
+          claimedInvoiceId: claim.claimedInvoiceId,
+          reason: `Transaction signature was already claimed for invoice ${claim.claimedInvoiceId}`,
+        });
+      }
+    }
+
     return c.json(receipt);
+  } catch (err) {
+    return c.json(
+      {
+        error: redactErrorMessage(err, [c.env.SOLANA_MAINNET_RPC_URL, c.env.SOLANA_DEVNET_RPC_URL]),
+      },
+      502,
+    );
+  }
+});
+
+posRoutes.post("/v1/pos/find-payment", async (c) => {
+  let body: FindPaymentBody;
+  try {
+    body = await c.req.json<FindPaymentBody>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const cluster = resolveCluster(body.cluster, c.env.DEFAULT_CLUSTER);
+  const merchantPubkey = body.merchantPubkey?.trim() ?? "";
+  const expectedMint = body.expectedMint?.trim() || usdcMintForCluster(cluster);
+  const minExpectedAtomic = body.minExpectedAtomic?.trim() ?? "";
+  const invoiceId = normalizeOptionalInvoiceId(body.invoiceId);
+  const createdAfterRes = parseOptionalEpochSec(body.createdAfterEpochSec);
+
+  if (!isValidBase58Address(merchantPubkey)) {
+    return c.json({ error: "Invalid merchantPubkey" }, 400);
+  }
+  if (!isValidBase58Address(expectedMint)) {
+    return c.json({ error: "Invalid expectedMint" }, 400);
+  }
+  if (!/^\d+$/.test(minExpectedAtomic) || BigInt(minExpectedAtomic) <= 0n) {
+    return c.json({ error: "minExpectedAtomic must be a positive integer string" }, 400);
+  }
+  if (!createdAfterRes.ok) {
+    return c.json({ error: "createdAfterEpochSec must be a positive finite number" }, 400);
+  }
+
+  const createdAfterEpochSec = createdAfterRes.value;
+
+  try {
+    const targetAddr =
+      expectedMint === SOL_MINT
+        ? merchantPubkey
+        : await deriveAssociatedTokenAddress(merchantPubkey, expectedMint);
+
+    const sigInfos = await getSignaturesForAddress(c.env, cluster, targetAddr, 8);
+    const candidates: string[] = [];
+
+    for (const sigInfo of sigInfos) {
+      if (sigInfo.err !== null && sigInfo.err !== undefined) continue;
+      const sig = sigInfo.signature?.trim() ?? "";
+      if (!isValidBase58Signature(sig)) continue;
+      if (
+        createdAfterEpochSec !== null &&
+        typeof sigInfo.blockTime === "number" &&
+        Number.isFinite(sigInfo.blockTime) &&
+        sigInfo.blockTime < createdAfterEpochSec - 120
+      ) {
+        continue;
+      }
+      const existingInvoiceId = await getClaimedReceiptInvoiceId(c.env, cluster, sig);
+      if (existingInvoiceId !== null && existingInvoiceId !== invoiceId) {
+        continue;
+      }
+      candidates.push(sig);
+      if (candidates.length >= 5) break;
+    }
+
+    for (const signature of candidates) {
+      const tx = await getParsedTransaction(c.env, cluster, signature);
+      const receipt = evaluateTransactionReceipt(tx, {
+        signature,
+        merchantPubkey,
+        expectedMint,
+        minExpectedAtomic,
+        cluster,
+        createdAfterEpochSec,
+      });
+
+      if (receipt.status === "PAID") {
+        if (invoiceId) {
+          const claim = await claimReceiptAtomic(c.env, {
+            signature,
+            cluster,
+            invoiceId,
+            merchantPubkey,
+            expectedMint,
+            receivedAtomic: receipt.receivedAtomic,
+          });
+          if (!claim.ok) {
+            continue;
+          }
+        }
+        return c.json({
+          found: true,
+          signature,
+          receipt,
+        });
+      }
+    }
+
+    return c.json({
+      found: false,
+      signature: null,
+      receipt: null,
+    });
   } catch (err) {
     return c.json(
       {

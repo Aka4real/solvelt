@@ -1,11 +1,18 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import {
+  MEMO_PROGRAM_ID,
   SOL_MINT,
   USDC_MINT_DEVNET,
   USDC_MINT_MAINNET,
+  decodeBase58,
 } from "../src/constants.js";
 import { rawToDecimalString, resolveTokenBalance } from "../src/services/coingecko.js";
 import { evaluateTransactionReceipt } from "../src/services/receiptVerifier.js";
+import {
+  buildSolDirectTxBase64,
+  buildUsdcDirectTxBase64,
+  deriveAssociatedTokenAddress,
+} from "../src/services/txBuilder.js";
 import type { Env } from "../src/types.js";
 
 const mockResolveSkrDomain = vi.fn();
@@ -1483,5 +1490,749 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
     expect(json2.cached).toBe(true);
     expect(json2.count).toBe(2);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("embeds SPL Memo instructions for direct USDC/SOL quotes when memo is non-empty and <= 64 UTF-8 bytes", async () => {
+    const memoBytes = new TextEncoder().encode("inv-memo-123");
+    const memoProgramBytes = decodeBase58(MEMO_PROGRAM_ID)!;
+
+    const containsBytes = (haystack: Uint8Array, needle: Uint8Array) => {
+      for (let i = 0; i <= haystack.length - needle.length; i++) {
+        let match = true;
+        for (let j = 0; j < needle.length; j++) {
+          if (haystack[i + j] !== needle[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) return true;
+      }
+      return false;
+    };
+
+    const decodeB64 = (b64: string) => Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+
+    const usdcWithMemo = decodeB64(
+      await buildUsdcDirectTxBase64({
+        payer: PAYER_ADDR,
+        merchant: MERCHANT_ADDR,
+        usdcMint: USDC_MINT_DEVNET,
+        amountAtomic: 1_000_000n,
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 100n,
+        memo: "  inv-memo-123  ",
+      }),
+    );
+    expect(containsBytes(usdcWithMemo, memoProgramBytes)).toBe(true);
+    expect(containsBytes(usdcWithMemo, memoBytes)).toBe(true);
+
+    const usdcOversizeMemo = decodeB64(
+      await buildUsdcDirectTxBase64({
+        payer: PAYER_ADDR,
+        merchant: MERCHANT_ADDR,
+        usdcMint: USDC_MINT_DEVNET,
+        amountAtomic: 1_000_000n,
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 100n,
+        memo: "x".repeat(65),
+      }),
+    );
+    expect(containsBytes(usdcOversizeMemo, memoProgramBytes)).toBe(false);
+
+    const solWithMemo = decodeB64(
+      buildSolDirectTxBase64({
+        payer: PAYER_ADDR,
+        merchant: MERCHANT_ADDR,
+        lamports: 1_000_000n,
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 100n,
+        memo: "inv-memo-123",
+      }),
+    );
+    expect(containsBytes(solWithMemo, memoProgramBytes)).toBe(true);
+    expect(containsBytes(solWithMemo, memoBytes)).toBe(true);
+
+    const solEmptyMemo = decodeB64(
+      buildSolDirectTxBase64({
+        payer: PAYER_ADDR,
+        merchant: MERCHANT_ADDR,
+        lamports: 1_000_000n,
+        blockhash: "11111111111111111111111111111111",
+        lastValidBlockHeight: 100n,
+        memo: "   ",
+      }),
+    );
+    expect(containsBytes(solEmptyMemo, memoProgramBytes)).toBe(false);
+  });
+
+  it("handles v0 loadedAddresses, predated invoice check, Jupiter lastValidBlockHeight, and KV replay guard", async () => {
+    const loadedWritable = evaluateTransactionReceipt(
+      {
+        slot: 400001,
+        blockTime: 1797157000,
+        meta: {
+          err: null,
+          preBalances: [500_000_000, 1_000_000, 5_000_000],
+          postBalances: [399_995_000, 1_000_000, 105_000_000],
+          loadedAddresses: {
+            writable: [MERCHANT_ADDR],
+            readonly: [],
+          },
+        },
+        transaction: {
+          message: {
+            accountKeys: [{ pubkey: PAYER_ADDR }, "11111111111111111111111111111111"],
+          },
+        },
+      },
+      {
+        signature: VALID_SIG,
+        merchantPubkey: MERCHANT_ADDR,
+        expectedMint: SOL_MINT,
+        minExpectedAtomic: "100000000",
+        cluster: "mainnet-beta",
+        createdAfterEpochSec: 1797157200, // 200s skew allowed (within 300s)
+      },
+    );
+    expect(loadedWritable.status).toBe("PAID");
+    expect(loadedWritable.receivedAtomic).toBe("100000000");
+
+    const predated = evaluateTransactionReceipt(
+      {
+        slot: 400002,
+        blockTime: 1797156000,
+        meta: {
+          err: null,
+          preBalances: [500_000_000, 0],
+          postBalances: [400_000_000, 100_000_000],
+        },
+        transaction: {
+          message: {
+            accountKeys: [{ pubkey: PAYER_ADDR }, { pubkey: MERCHANT_ADDR }],
+          },
+        },
+      },
+      {
+        signature: VALID_SIG,
+        merchantPubkey: MERCHANT_ADDR,
+        expectedMint: SOL_MINT,
+        minExpectedAtomic: "100000000",
+        cluster: "devnet",
+        createdAfterEpochSec: 1797157000,
+      },
+    );
+    expect(predated.status).toBe("FAILED");
+    expect(predated.reason).toBe("Transaction predates invoice creation");
+
+    const env = makeEnv();
+    let jupExecBody: Record<string, unknown> | null = null;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.jup.ag/swap/v2/execute") {
+        jupExecBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({ status: "Success", signature: VALID_SIG, slot: "999" }),
+          { status: 200 },
+        );
+      }
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string };
+      if (rpc.method === "getTransaction") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              slot: 999,
+              blockTime: 1797157500,
+              meta: {
+                err: null,
+                preTokenBalances: [],
+                postTokenBalances: [
+                  {
+                    mint: USDC_MINT_MAINNET,
+                    owner: MERCHANT_ADDR,
+                    uiTokenAmount: { amount: "10000000", decimals: 6 },
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected call: ${url}`);
+    }) as typeof fetch;
+
+    const execRes = await app.request(
+      "/v1/pos/execute",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signedTxBase64: "AQABSigned==",
+          requestId: "req-lvbh",
+          routeMode: "JUP_V2_EXACT_IN",
+          cluster: "mainnet-beta",
+          lastValidBlockHeight: "320123456",
+        }),
+      },
+      env,
+    );
+    expect(execRes.status).toBe(200);
+    expect(jupExecBody?.["lastValidBlockHeight"]).toBe("320123456");
+
+    // Claim for inv-A -> PAID
+    const claimA = await app.request(
+      "/v1/pos/verify-receipt",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: VALID_SIG,
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_MAINNET,
+          minExpectedAtomic: "10000000",
+          cluster: "mainnet-beta",
+          invoiceId: "inv-A",
+          createdAfterEpochSec: 1797157400,
+        }),
+      },
+      env,
+    );
+    expect(claimA.status).toBe(200);
+    expect(((await claimA.json()) as { status: string }).status).toBe("PAID");
+
+    // Same invoiceId -> PAID idempotently
+    const retryA = await app.request(
+      "/v1/pos/verify-receipt",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: VALID_SIG,
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_MAINNET,
+          minExpectedAtomic: "10000000",
+          cluster: "mainnet-beta",
+          invoiceId: "inv-A",
+        }),
+      },
+      env,
+    );
+    expect(retryA.status).toBe(200);
+    expect(((await retryA.json()) as { status: string }).status).toBe("PAID");
+
+    // Different invoiceId -> REPLAYED
+    const replayB = await app.request(
+      "/v1/pos/verify-receipt",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: VALID_SIG,
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_MAINNET,
+          minExpectedAtomic: "10000000",
+          cluster: "mainnet-beta",
+          invoiceId: "inv-B",
+        }),
+      },
+      env,
+    );
+    expect(replayB.status).toBe(200);
+    const replayJson = (await replayB.json()) as {
+      status: string;
+      claimedInvoiceId: string;
+      reason: string;
+    };
+    expect(replayJson.status).toBe("REPLAYED");
+    expect(replayJson.claimedInvoiceId).toBe("inv-A");
+    expect(replayJson.reason).toContain("inv-A");
+  });
+
+  it("finds incoming payments via /v1/pos/find-payment while keeping getSignaturesForAddress off public /rpc", async () => {
+    const env = makeEnv();
+    const publicBlocked = await app.request(
+      "/rpc?cluster=devnet",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getSignaturesForAddress",
+          params: [MERCHANT_ADDR, { limit: 1000 }],
+        }),
+      },
+      env,
+    );
+    expect(publicBlocked.status).toBe(403);
+
+    const SIG_FAILED =
+      "4verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const SIG_CLAIMED =
+      "3verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const SIG_STALE =
+      "2verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const SIG_GOOD =
+      "5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+
+    await env.SOLVELT_KV.put(
+      `claimed-receipt:devnet:${SIG_CLAIMED}`,
+      JSON.stringify({
+        invoiceId: "inv-older",
+        cluster: "devnet",
+        merchantPubkey: MERCHANT_ADDR,
+        expectedMint: USDC_MINT_DEVNET,
+        receivedAtomic: "5000000",
+        claimedAt: "2026-12-27T00:00:00Z",
+      }),
+    );
+
+    const merchantUsdcAta = await deriveAssociatedTokenAddress(MERCHANT_ADDR, USDC_MINT_DEVNET);
+    const inspectedTxs: string[] = [];
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
+      if (rpc.method === "getSignaturesForAddress") {
+        expect(rpc.params[0]).toBe(merchantUsdcAta);
+        expect((rpc.params[1] as { limit: number }).limit).toBe(8);
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: [
+              { signature: SIG_FAILED, err: { InstructionError: [0, "Custom"] }, blockTime: 1797157500 },
+              { signature: SIG_CLAIMED, err: null, blockTime: 1797157490 },
+              { signature: SIG_STALE, err: null, blockTime: 1797156000 },
+              { signature: SIG_GOOD, err: null, blockTime: 1797157480 },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (rpc.method === "getTransaction") {
+        const sig = String(rpc.params[0]);
+        inspectedTxs.push(sig);
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              slot: 555,
+              blockTime: 1797157480,
+              meta: {
+                err: null,
+                preTokenBalances: [],
+                postTokenBalances: [
+                  {
+                    mint: USDC_MINT_DEVNET,
+                    owner: MERCHANT_ADDR,
+                    uiTokenAmount: { amount: "5000000", decimals: 6 },
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected RPC method: ${rpc.method}`);
+    }) as typeof fetch;
+
+    const foundRes = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "5000000",
+          invoiceId: "inv-new",
+          createdAfterEpochSec: 1797157400,
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(foundRes.status).toBe(200);
+    const foundJson = (await foundRes.json()) as {
+      found: boolean;
+      signature: string;
+      receipt: { status: string; receivedAtomic: string };
+    };
+    expect(foundJson.found).toBe(true);
+    expect(foundJson.signature).toBe(SIG_GOOD);
+    expect(foundJson.receipt.status).toBe("PAID");
+    expect(inspectedTxs).toEqual([SIG_GOOD]);
+
+    // Subsequent search for a DIFFERENT invoice must skip SIG_GOOD because inv-new claimed it
+    const notFoundRes = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "5000000",
+          invoiceId: "inv-other",
+          createdAfterEpochSec: 1797157400,
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(notFoundRes.status).toBe(200);
+    expect(await notFoundRes.json()).toEqual({ found: false, signature: null, receipt: null });
+  });
+
+  it("exempts canonical Mainnet stablecoins in X-Ray, catches Base58 authorities and spoofs, and serves /v1/token/search", async () => {
+    const mockKv = createMockKv();
+    const env = makeEnv({ SOLVELT_KV: mockKv });
+    const FAKE_USDC_MINT = "FakeUsdc11111111111111111111111111111111111";
+
+    await mockKv.put(
+      "rwa:solana-whitelist:v2",
+      JSON.stringify({
+        updatedAt: "2026-12-27T00:00:00Z",
+        byMint: {
+          [NVDAX_MINT]: {
+            mint: NVDAX_MINT,
+            coinId: "nvidia-xstock",
+            symbol: "NVDAx",
+            name: "NVIDIA xStock",
+            rwaId: "nvidia",
+            rwaSymbol: "NVDA",
+            rwaName: "NVIDIA",
+            issuerId: "backed",
+            issuerName: "Backed Finance",
+          },
+        },
+        bySymbol: {},
+      }),
+    );
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      expect(url).not.toContain("no_honeypot");
+      if (url.endsWith("/rwas/list")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes(`/tokens/${USDC_MINT_MAINNET}/info`)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                name: "USD Coin",
+                symbol: "USDC",
+                coingecko_coin_id: "usd-coin",
+                mint_authority: PAYER_ADDR,
+                freeze_authority: MERCHANT_ADDR,
+                gt_score: 99,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tokens/${USDC_MINT_MAINNET}?include=top_pools`)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                name: "USD Coin",
+                symbol: "USDC",
+                decimals: 6,
+                price_usd: "1.00",
+                total_reserve_in_usd: "100000000",
+              },
+            },
+            included: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tokens/${FAKE_USDC_MINT}/info`)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                name: "USD Coin",
+                symbol: "USDC",
+                coingecko_coin_id: "usd-coin",
+                mint_authority: PAYER_ADDR,
+                freeze_authority: MERCHANT_ADDR,
+                gt_score: 50,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tokens/${FAKE_USDC_MINT}?include=top_pools`)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                name: "USD Coin",
+                symbol: "USDC",
+                decimals: 6,
+                price_usd: "1.00",
+                total_reserve_in_usd: "200000",
+              },
+            },
+            included: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tokens/${MEME_MINT}/info`)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                name: "SafeMeme",
+                symbol: "SAFE",
+                mint_authority: "revoked",
+                freeze_authority: "none",
+                gt_score: 80,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/tokens/${MEME_MINT}?include=top_pools`)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                name: "SafeMeme",
+                symbol: "SAFE",
+                decimals: 6,
+                price_usd: "0.01",
+                total_reserve_in_usd: "500000",
+              },
+            },
+            included: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/top_holders")) {
+        return new Response(JSON.stringify({ data: { attributes: { holders: [] } } }), { status: 200 });
+      }
+      if (url.includes("/trades")) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      if (url.includes("/onchain/search/pools")) {
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get("network")).toBe("solana");
+        expect(parsed.searchParams.get("query")).toBe("usd");
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "solana_poolLow",
+                attributes: {
+                  name: "USDC / SOL",
+                  base_token_price_usd: "0.99",
+                  reserve_in_usd: "100000",
+                },
+                relationships: {
+                  base_token: { data: { id: `solana_${USDC_MINT_MAINNET}`, type: "token" } },
+                },
+              },
+              {
+                id: "solana_poolHigh",
+                attributes: {
+                  name: "USDC / USDT",
+                  base_token_price_usd: "1.00",
+                  reserve_in_usd: "9000000",
+                },
+                relationships: {
+                  base_token: { data: { id: `solana_${USDC_MINT_MAINNET}`, type: "token" } },
+                },
+              },
+              {
+                id: "solana_poolRwa",
+                attributes: {
+                  name: "NVDAx / USDC",
+                  base_token_price_usd: "145.50",
+                  reserve_in_usd: "2000000",
+                },
+                relationships: {
+                  base_token: { data: { id: `solana_${NVDAX_MINT}`, type: "token" } },
+                },
+              },
+              {
+                id: "solana_poolFake",
+                attributes: {
+                  name: "USDC / SOL",
+                  base_token_price_usd: "1.00",
+                  reserve_in_usd: "50000",
+                },
+                relationships: {
+                  base_token: { data: { id: `solana_${FAKE_USDC_MINT}`, type: "token" } },
+                },
+              },
+            ],
+            included: [
+              {
+                id: `solana_${USDC_MINT_MAINNET}`,
+                type: "token",
+                attributes: {
+                  address: USDC_MINT_MAINNET,
+                  symbol: "USDC",
+                  name: "USD Coin",
+                  image_url: "https://example.com/usdc.png",
+                },
+              },
+              {
+                id: `solana_${NVDAX_MINT}`,
+                type: "token",
+                attributes: {
+                  address: NVDAX_MINT,
+                  symbol: "NVDAx",
+                  name: "NVIDIA xStock",
+                  image_url: "https://example.com/nvdax.png",
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch;
+
+    // 1. Canonical USDC is VERIFIED_RWA with VERIFIED REGULATED ISSUER and cached under v5
+    const usdcRes = await app.request(`/v1/token/${USDC_MINT_MAINNET}/xray`, {}, env);
+    expect(usdcRes.status).toBe(200);
+    const usdcJson = (await usdcRes.json()) as {
+      verdict: string;
+      riskScore: number;
+      rwaAuthorityExplainer: string;
+      security: { mintAuthorityEnabled: boolean; freezeAuthorityEnabled: boolean; authoritiesExempted: boolean };
+      rwaVerification: { verified: boolean; badge: string; issuerName: string; assetType: string };
+    };
+    expect(usdcJson.verdict).toBe("VERIFIED_RWA");
+    expect(usdcJson.riskScore).toBe(0);
+    expect(usdcJson.security.mintAuthorityEnabled).toBe(true);
+    expect(usdcJson.security.freezeAuthorityEnabled).toBe(true);
+    expect(usdcJson.security.authoritiesExempted).toBe(true);
+    expect(usdcJson.rwaVerification).toMatchObject({
+      verified: true,
+      badge: "VERIFIED REGULATED ISSUER",
+      issuerName: "Circle Internet Financial",
+      assetType: "stablecoin",
+    });
+    expect(usdcJson.rwaAuthorityExplainer).toContain("Circle Internet Financial");
+    expect(mockKv.store.has(`xray:solana:v5:${USDC_MINT_MAINNET}`)).toBe(true);
+
+    // 2. Spoofed USDC mint is flagged DANGER due to Base58 mint/freeze authorities
+    const fakeRes = await app.request(`/v1/token/${FAKE_USDC_MINT}/xray`, {}, env);
+    expect(fakeRes.status).toBe(200);
+    const fakeJson = (await fakeRes.json()) as {
+      verdict: string;
+      riskScore: number;
+      security: { mintAuthorityEnabled: boolean; freezeAuthorityEnabled: boolean; authoritiesExempted: boolean };
+      rwaVerification: { verified: boolean };
+    };
+    expect(fakeJson.verdict).toBe("DANGER");
+    expect(fakeJson.riskScore).toBeGreaterThanOrEqual(65);
+    expect(fakeJson.security.mintAuthorityEnabled).toBe(true);
+    expect(fakeJson.security.freezeAuthorityEnabled).toBe(true);
+    expect(fakeJson.security.authoritiesExempted).toBe(false);
+    expect(fakeJson.rwaVerification.verified).toBe(false);
+
+    // 3. Revoked/none authorities are NOT flagged
+    const revokedRes = await app.request(`/v1/token/${MEME_MINT}/xray`, {}, env);
+    expect(revokedRes.status).toBe(200);
+    const revokedJson = (await revokedRes.json()) as {
+      verdict: string;
+      security: { mintAuthorityEnabled: boolean; freezeAuthorityEnabled: boolean };
+    };
+    expect(revokedJson.verdict).toBe("SAFE");
+    expect(revokedJson.security.mintAuthorityEnabled).toBe(false);
+    expect(revokedJson.security.freezeAuthorityEnabled).toBe(false);
+
+    // 4. Token search validation & deduplication
+    const badSearch = await app.request("/v1/token/search?q=a", {}, env);
+    expect(badSearch.status).toBe(400);
+
+    const searchRes = await app.request("/v1/token/search?q=usd", {}, env);
+    expect(searchRes.status).toBe(200);
+    const searchJson = (await searchRes.json()) as {
+      query: string;
+      results: Array<{
+        mint: string;
+        symbol: string;
+        priceUsd: string | null;
+        reserveUsd: string | null;
+        isVerifiedRwa: boolean;
+        issuerName: string | null;
+      }>;
+      attribution: Array<{ provider: string }>;
+    };
+    expect(searchJson.query).toBe("usd");
+    expect(searchJson.attribution.map((a) => a.provider)).toEqual(["geckoterminal", "coingecko"]);
+    expect(searchJson.results).toHaveLength(3);
+    expect(searchJson.results[0]).toMatchObject({
+      mint: USDC_MINT_MAINNET,
+      symbol: "USDC",
+      priceUsd: "1.00",
+      reserveUsd: "9000000",
+      isVerifiedRwa: true,
+      issuerName: "Circle Internet Financial",
+    });
+    expect(searchJson.results[1]).toMatchObject({
+      mint: NVDAX_MINT,
+      isVerifiedRwa: true,
+      issuerName: "Backed Finance",
+    });
+    expect(searchJson.results[2]).toMatchObject({
+      mint: FAKE_USDC_MINT,
+      isVerifiedRwa: false,
+      issuerName: null,
+    });
+  });
+
+  it("rate limits /rpc at 120 req/60s when client IP header is supplied", async () => {
+    const env = makeEnv();
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: 1 }), { status: 200 }),
+    ) as typeof fetch;
+
+    const ipHeaders = {
+      "content-type": "application/json",
+      "cf-connecting-ip": "198.51.100.42",
+    };
+    for (let i = 0; i < 120; i++) {
+      const res = await app.request(
+        "/rpc?cluster=devnet",
+        {
+          method: "POST",
+          headers: ipHeaders,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSlot", params: [] }),
+        },
+        env,
+      );
+      expect(res.status).toBe(200);
+    }
+
+    const limited = await app.request(
+      "/rpc?cluster=devnet",
+      {
+        method: "POST",
+        headers: ipHeaders,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSlot", params: [] }),
+      },
+      env,
+    );
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
   });
 });

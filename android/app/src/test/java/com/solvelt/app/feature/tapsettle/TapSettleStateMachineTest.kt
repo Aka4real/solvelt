@@ -54,6 +54,14 @@ class TapSettleStateMachineTest {
             ),
         )
 
+        // Replayed -> NEVER PAID even if receivedAtomic >= minExpectedAtomic
+        assertFalse(
+            TapSettleStateMachine.canMarkPaid(
+                verifyResponse(VerifyReceiptStatus.REPLAYED, "18164909"),
+                minExpectedAtomic = "18164909",
+            ),
+        )
+
         // Server claims PAID but receivedAtomic < minExpectedAtomic -> NEVER PAID
         assertFalse(
             TapSettleStateMachine.canMarkPaid(
@@ -74,6 +82,7 @@ class TapSettleStateMachineTest {
     @Test
     fun enforcesStrictLifecycleTransitions() {
         assertTrue(TapSettleStateMachine.canTransition(PaymentStage.CREATED, PaymentStage.QUOTED))
+        assertTrue(TapSettleStateMachine.canTransition(PaymentStage.CREATED, PaymentStage.SUBMITTED))
         assertTrue(TapSettleStateMachine.canTransition(PaymentStage.QUOTED, PaymentStage.SIGNED))
         assertTrue(TapSettleStateMachine.canTransition(PaymentStage.SIGNED, PaymentStage.SUBMITTED))
         assertTrue(TapSettleStateMachine.canTransition(PaymentStage.SUBMITTED, PaymentStage.CONFIRMED))
@@ -85,6 +94,23 @@ class TapSettleStateMachineTest {
         assertFalse(TapSettleStateMachine.canTransition(PaymentStage.QUOTED, PaymentStage.PAID))
         assertFalse(TapSettleStateMachine.canTransition(PaymentStage.SIGNED, PaymentStage.PAID))
         assertFalse(TapSettleStateMachine.canTransition(PaymentStage.PAID, PaymentStage.CREATED))
+    }
+
+    @Test
+    fun canMarkPaidRejectsReplayedEvenWithClaimedInvoiceIdAndReason() {
+        val replayed = VerifyReceiptResponseDto(
+            status = VerifyReceiptStatus.REPLAYED,
+            receivedAtomic = "99999999",
+            shortfallAtomic = "0",
+            slot = 345000010L,
+            confirmedAt = "2026-12-13T18:01:00Z",
+            explorerUrl = "https://explorer.solana.com/tx/replayed?cluster=devnet",
+            reason = "signature already claimed",
+            claimedInvoiceId = "SV-PREV01",
+        )
+        assertFalse(TapSettleStateMachine.canMarkPaid(replayed, minExpectedAtomic = "1"))
+        assertTrue(TapSettleStateMachine.canTransition(PaymentStage.CREATED, PaymentStage.SUBMITTED))
+        assertTrue(TapSettleStateMachine.canTransition(PaymentStage.SUBMITTED, PaymentStage.FAILED))
     }
 
     @Test

@@ -2,11 +2,13 @@ package com.solvelt.app.feature.pulse
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,12 +40,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.network.LiquidTokenDto
+import com.solvelt.app.core.solana.SolanaPda
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.feature.account.UserProfile
@@ -63,6 +74,10 @@ fun PulseScreen(
     onOpenTokenInLensRug: (mint: String, sourceLabel: String) -> Unit,
     onSyncWidget: () -> Unit,
     onDismissError: () -> Unit,
+    onToggleHideBalances: () -> Unit = {},
+    onQuickChargePos: () -> Unit = {},
+    onQuickScanToken: () -> Unit = {},
+    onQuickSweepRwa: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val connectedPubkey = when (wallet) {
@@ -78,6 +93,13 @@ fun PulseScreen(
             .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Quick Actions Row (visible both when connected and disconnected)
+        QuickActionsRow(
+            onChargePos = onQuickChargePos,
+            onScanToken = onQuickScanToken,
+            onSweepRwa = onQuickSweepRwa,
+        )
+
         if (connectedPubkey == null) {
             DisconnectedPulseCard(
                 connecting = wallet is WalletUiState.Connecting,
@@ -92,13 +114,14 @@ fun PulseScreen(
             return
         }
 
-        // Identity + Honest Seeker Genesis Token Card
+        // Identity + Honest Seeker Genesis Token Card + Privacy Mode Toggle
         IdentityHeaderCard(
             uiState = uiState,
             pubkey = connectedPubkey,
             userProfile = userProfile,
             cluster = cluster,
             onRefresh = onRefresh,
+            onToggleHideBalances = onToggleHideBalances,
         )
 
         // Offline / Rate-Limited (HTTP 429) / Generic Error Banner
@@ -112,6 +135,15 @@ fun PulseScreen(
             )
         }
 
+        // Live Devnet Sandbox Balances strip (only when DEVNET is active and connected)
+        if (cluster == ClusterConfig.DEVNET) {
+            DevnetBalancesCard(
+                tokens = uiState.devnetTokens,
+                loading = uiState.devnetTokensLoading,
+                hideBalances = uiState.hideBalances,
+            )
+        }
+
         // Portfolio Balance & Realized / Unrealized PnL Card
         if (uiState.loading && !uiState.hasAnyMetrics) {
             PulseShimmerCard()
@@ -121,6 +153,7 @@ fun PulseScreen(
             if (holdings.isNotEmpty()) {
                 HoldingsBreakdownCard(
                     holdings = holdings,
+                    hideBalances = uiState.hideBalances,
                     onOpenTokenInLensRug = onOpenTokenInLensRug,
                 )
             }
@@ -151,6 +184,91 @@ fun PulseScreen(
             refreshing = uiState.refreshing,
             onSyncWidget = onSyncWidget,
         )
+    }
+}
+
+@Composable
+private fun QuickActionsRow(
+    onChargePos: () -> Unit,
+    onScanToken: () -> Unit,
+    onSweepRwa: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        QuickActionPill(
+            label = "Charge POS",
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            icon = { tint -> BoltGlyph(tint = tint, modifier = Modifier.size(14.dp)) },
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onChargePos()
+            },
+            modifier = Modifier.weight(1f),
+        )
+        QuickActionPill(
+            label = "Scan Token",
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            icon = { tint -> LensScanGlyph(tint = tint, modifier = Modifier.size(14.dp)) },
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onScanToken()
+            },
+            modifier = Modifier.weight(1f),
+        )
+        QuickActionPill(
+            label = "Sweep RWA",
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            icon = { tint -> SweepRwaGlyph(tint = tint, modifier = Modifier.size(14.dp)) },
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSweepRwa()
+            },
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun QuickActionPill(
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    icon: @Composable (Color) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            icon(contentColor)
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -186,7 +304,7 @@ private fun DisconnectedPulseCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun IdentityHeaderCard(
     uiState: PulseUiState,
@@ -194,7 +312,9 @@ private fun IdentityHeaderCard(
     userProfile: UserProfile?,
     cluster: ClusterConfig,
     onRefresh: () -> Unit,
+    onToggleHideBalances: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -257,7 +377,7 @@ private fun IdentityHeaderCard(
                 }
             }
 
-            // Honest read-only Seeker Genesis Token badge (never faked)
+            // Honest read-only Seeker Genesis Token badge (never faked) + Privacy Mode pill
             val sgtContainer: Color
             val sgtContent: Color
             val sgtLabel: String
@@ -279,17 +399,61 @@ private fun IdentityHeaderCard(
                     sgtLabel = uiState.sgtUnavailableNote ?: "◌ Checking Seeker Genesis Token…"
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = sgtContainer,
-                contentColor = sgtContent,
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = sgtLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = sgtContainer,
+                    contentColor = sgtContent,
+                ) {
+                    Text(
+                        text = sgtLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+                val privacyContainer = if (uiState.hideBalances) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+                val privacyContent = if (uiState.hideBalances) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleHideBalances()
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = privacyContainer,
+                    contentColor = privacyContent,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        EyeGlyph(
+                            hidden = uiState.hideBalances,
+                            tint = privacyContent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (uiState.hideBalances) "Show Balances" else "Hide Balances",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
 
             if (cluster == ClusterConfig.DEVNET) {
@@ -436,6 +600,176 @@ private fun PulseShimmerCard() {
 }
 
 @Composable
+private fun DevnetBalancesCard(
+    tokens: List<LiquidTokenDto>,
+    loading: Boolean,
+    hideBalances: Boolean,
+) {
+    val solToken = remember(tokens) {
+        tokens.firstOrNull { it.mint == SolanaPda.SOL_MINT_BASE58 }
+    }
+    val usdcToken = remember(tokens) {
+        tokens.firstOrNull { it.mint == ClusterConfig.DEVNET.usdcMint }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.semantic.sandboxContainer),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Devnet Sandbox Balances",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Testnet only · USDC ${PulseFormatter.shortAddress(ClusterConfig.DEVNET.usdcMint)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.semantic.sandboxContainer,
+                    contentColor = MaterialTheme.semantic.onSandboxContainer,
+                ) {
+                    Text(
+                        text = "Devnet RPC",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (loading && tokens.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    com.solvelt.app.core.ui.ShimmerPlaceholder(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(62.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    com.solvelt.app.core.ui.ShimmerPlaceholder(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(62.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    DevnetTokenBalanceTile(
+                        label = "SOL",
+                        unit = "SOL",
+                        token = solToken,
+                        hideBalances = hideBalances,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DevnetTokenBalanceTile(
+                        label = "USDC (Devnet)",
+                        unit = "USDC",
+                        token = usdcToken,
+                        hideBalances = hideBalances,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (tokens.isEmpty()) {
+                    Text(
+                        text = "Devnet balances unavailable right now. Tap Refresh to retry.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevnetTokenBalanceTile(
+    label: String,
+    unit: String,
+    token: LiquidTokenDto?,
+    hideBalances: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val rawFormatted = token?.let {
+        PulseFormatter.formatTokenBalance(
+            balance = it.balance,
+            balanceRaw = it.balanceRaw,
+            decimals = it.decimals,
+        )
+    }
+    val balanceDisplay = if (rawFormatted != null && rawFormatted != "—") {
+        PulseFormatter.maskIfHidden("$rawFormatted $unit", hideBalances)
+    } else {
+        PulseFormatter.maskIfHidden("—", hideBalances)
+    }
+    val usdVal = token?.valueUsd?.toDoubleOrNull()?.takeIf { it.isFinite() }
+    val usdDisplay = if (usdVal != null) {
+        PulseFormatter.maskIfHidden("≈ ${PulseFormatter.formatUsd(usdVal)}", hideBalances)
+    } else {
+        PulseFormatter.maskIfHidden("≈ —", hideBalances)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = balanceDisplay,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = usdDisplay,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun PortfolioMetricsCard(uiState: PulseUiState) {
     val holdings = uiState.pulse?.holdings.orEmpty()
     val palette = listOf(
@@ -513,7 +847,10 @@ private fun PortfolioMetricsCard(uiState: PulseUiState) {
             }
 
             Text(
-                text = PulseFormatter.formatUsd(uiState.totalValueUsd),
+                text = PulseFormatter.maskIfHidden(
+                    value = PulseFormatter.formatUsd(uiState.totalValueUsd),
+                    hidden = uiState.hideBalances,
+                ),
                 style = MaterialTheme.typography.displaySmall,
                 fontWeight = FontWeight.Bold,
             )
@@ -531,11 +868,13 @@ private fun PortfolioMetricsCard(uiState: PulseUiState) {
                 PnlMetricTile(
                     label = "Realized PnL",
                     amountUsd = if (uiState.pnlAvailable) uiState.realizedPnlUsd else null,
+                    hideBalances = uiState.hideBalances,
                     modifier = Modifier.weight(1f),
                 )
                 PnlMetricTile(
                     label = "Unrealized PnL",
                     amountUsd = if (uiState.pnlAvailable) uiState.unrealizedPnlUsd else null,
+                    hideBalances = uiState.hideBalances,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -561,6 +900,7 @@ private fun PortfolioMetricsCard(uiState: PulseUiState) {
 @Composable
 private fun HoldingsBreakdownCard(
     holdings: List<com.solvelt.app.core.network.PulseHoldingDto>,
+    hideBalances: Boolean,
     onOpenTokenInLensRug: (mint: String, sourceLabel: String) -> Unit,
 ) {
     if (holdings.isEmpty()) return
@@ -604,6 +944,7 @@ private fun HoldingsBreakdownCard(
                 val sym = holding.symbol.ifBlank { holding.name.ifBlank { holding.mint.take(4) } }
                 val usdVal = holding.valueUsd?.toDoubleOrNull()?.takeIf { it.isFinite() }
                 val changePct = holding.h24PriceChangePercentage?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                val balanceDisplay = PulseFormatter.maskIfHidden(holding.balance, hideBalances)
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
@@ -643,7 +984,7 @@ private fun HoldingsBreakdownCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${holding.balance} ${if (holding.name.isNotBlank()) "· ${holding.name}" else ""}",
+                                text = if (holding.name.isNotBlank()) "$balanceDisplay · ${holding.name}" else balanceDisplay,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -652,7 +993,10 @@ private fun HoldingsBreakdownCard(
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = PulseFormatter.formatUsd(usdVal),
+                                text = PulseFormatter.maskIfHidden(
+                                    value = PulseFormatter.formatUsd(usdVal),
+                                    hidden = hideBalances,
+                                ),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -835,9 +1179,11 @@ private fun LiveSolanaRwasCard(
 private fun PnlMetricTile(
     label: String,
     amountUsd: Double?,
+    hideBalances: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val color = when {
+        hideBalances -> MaterialTheme.colorScheme.onSurfaceVariant
         amountUsd == null || !amountUsd.isFinite() -> MaterialTheme.colorScheme.onSurfaceVariant
         amountUsd > 0.0 -> MaterialTheme.semantic.success
         amountUsd < 0.0 -> MaterialTheme.colorScheme.error
@@ -858,7 +1204,10 @@ private fun PnlMetricTile(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = PulseFormatter.formatSignedUsd(amountUsd),
+                text = PulseFormatter.maskIfHidden(
+                    value = PulseFormatter.formatSignedUsd(amountUsd),
+                    hidden = hideBalances,
+                ),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = color,
@@ -1126,6 +1475,122 @@ private fun HomeWidgetSyncCard(
             ) {
                 Text("Sync Widget")
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native Compose Canvas Glyphs (100% Compose, zero material-icons dependency)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun BoltGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.56f, h * 0.08f)
+            lineTo(w * 0.22f, h * 0.54f)
+            lineTo(w * 0.49f, h * 0.54f)
+            lineTo(w * 0.44f, h * 0.92f)
+            lineTo(w * 0.78f, h * 0.46f)
+            lineTo(w * 0.51f, h * 0.46f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+private fun LensScanGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.12f
+        val arm = w * 0.24f
+        val corners = listOf(
+            Offset(w * 0.14f, h * 0.14f + arm) to Offset(w * 0.14f, h * 0.14f),
+            Offset(w * 0.14f, h * 0.14f) to Offset(w * 0.14f + arm, h * 0.14f),
+            Offset(w * 0.86f - arm, h * 0.14f) to Offset(w * 0.86f, h * 0.14f),
+            Offset(w * 0.86f, h * 0.14f) to Offset(w * 0.86f, h * 0.14f + arm),
+            Offset(w * 0.14f, h * 0.86f - arm) to Offset(w * 0.14f, h * 0.86f),
+            Offset(w * 0.14f, h * 0.86f) to Offset(w * 0.14f + arm, h * 0.86f),
+            Offset(w * 0.86f - arm, h * 0.86f) to Offset(w * 0.86f, h * 0.86f),
+            Offset(w * 0.86f, h * 0.86f) to Offset(w * 0.86f, h * 0.86f - arm),
+        )
+        corners.forEach { (start, end) ->
+            drawLine(color = tint, start = start, end = end, strokeWidth = sw, cap = StrokeCap.Round)
+        }
+        drawCircle(
+            color = tint,
+            radius = w * 0.14f,
+            center = Offset(w * 0.5f, h * 0.5f),
+            style = Stroke(width = sw),
+        )
+    }
+}
+
+@Composable
+private fun SweepRwaGlyph(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.12f
+        val line = Path().apply {
+            moveTo(w * 0.14f, h * 0.72f)
+            lineTo(w * 0.40f, h * 0.46f)
+            lineTo(w * 0.56f, h * 0.60f)
+            lineTo(w * 0.86f, h * 0.26f)
+        }
+        drawPath(
+            path = line,
+            color = tint,
+            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawLine(tint, Offset(w * 0.66f, h * 0.26f), Offset(w * 0.86f, h * 0.26f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.86f, h * 0.26f), Offset(w * 0.86f, h * 0.46f), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun EyeGlyph(
+    hidden: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.11f
+        val outline = Path().apply {
+            moveTo(w * 0.08f, h * 0.5f)
+            quadraticTo(w * 0.5f, h * 0.10f, w * 0.92f, h * 0.5f)
+            quadraticTo(w * 0.5f, h * 0.90f, w * 0.08f, h * 0.5f)
+            close()
+        }
+        drawPath(
+            path = outline,
+            color = tint,
+            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.13f,
+            center = Offset(w * 0.5f, h * 0.5f),
+            style = Stroke(width = sw),
+        )
+        if (hidden) {
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.16f, h * 0.84f),
+                end = Offset(w * 0.84f, h * 0.16f),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+            )
         }
     }
 }

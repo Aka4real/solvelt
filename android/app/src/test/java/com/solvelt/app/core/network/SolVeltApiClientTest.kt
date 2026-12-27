@@ -738,4 +738,420 @@ class SolVeltApiClientTest {
             api.close()
         }
     }
+
+    @Test
+    fun `executePosPayment and verifyReceipt forward optional fields and decode REPLAYED`() = runBlocking {
+        var executeBody = ""
+        var verifyBody = ""
+        val sig = "5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
+        val engine = MockEngine { request ->
+            val bodyText = (request.body as? OutgoingContent.ByteArrayContent)
+                ?.bytes()
+                ?.decodeToString()
+                .orEmpty()
+            when (request.url.encodedPath) {
+                "/v1/pos/execute" -> {
+                    executeBody = bodyText
+                    respond(
+                        content = """
+                            {
+                              "signature": "$sig",
+                              "explorerUrl": "https://explorer.solana.com/tx/$sig",
+                              "routeMode": "JUP_V2_EXACT_IN",
+                              "cluster": "mainnet-beta"
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                "/v1/pos/verify-receipt" -> {
+                    verifyBody = bodyText
+                    respond(
+                        content = """
+                            {
+                              "status": "REPLAYED",
+                              "receivedAtomic": "10000000",
+                              "shortfallAtomic": "0",
+                              "slot": 310001,
+                              "confirmedAt": "2026-12-27T14:00:00.000Z",
+                              "explorerUrl": "https://explorer.solana.com/tx/$sig",
+                              "reason": "Transaction signature was already claimed for invoice SV-100",
+                              "claimedInvoiceId": "SV-100"
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                else -> error("Unexpected path: ${request.url.encodedPath}")
+            }
+        }
+
+        val api = SolVeltApiClient(baseUrl = "https://solvelt.test", engine = engine)
+        try {
+            api.executePosPayment(
+                PosExecuteRequestDto(
+                    signedTxBase64 = "AQABSigned==",
+                    requestId = "req-9",
+                    routeMode = RouteMode.JUP_V2_EXACT_IN,
+                    cluster = "mainnet-beta",
+                    lastValidBlockHeight = "300000500",
+                ),
+            )
+            assertTrue(executeBody.contains("\"lastValidBlockHeight\":\"300000500\""))
+
+            val receipt = api.verifyReceipt(
+                VerifyReceiptRequestDto(
+                    signature = sig,
+                    merchantPubkey = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+                    expectedMint = ClusterConfig.MAINNET.usdcMint,
+                    minExpectedAtomic = "10000000",
+                    cluster = "mainnet-beta",
+                    invoiceId = "SV-101",
+                    createdAfterEpochSec = 1_760_000_000L,
+                ),
+            )
+            assertTrue(verifyBody.contains("\"invoiceId\":\"SV-101\""))
+            assertTrue(verifyBody.contains("\"createdAfterEpochSec\":1760000000"))
+            assertEquals(VerifyReceiptStatus.REPLAYED, receipt.status)
+            assertEquals("SV-100", receipt.claimedInvoiceId)
+            assertEquals("Transaction signature was already claimed for invoice SV-100", receipt.reason)
+        } finally {
+            api.close()
+        }
+    }
+
+    @Test
+    fun `findIncomingPayment and searchSolanaTokens match locked contract`() = runBlocking {
+        val sig = "4sGjMW1sUnHzSxGspuhpqLDx6wiyjNtZAMdL4VZHirAn"
+        val merchant = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU"
+        var findCall = 0
+        var seenFindBody = ""
+        val engine = MockEngine { request ->
+            val bodyText = (request.body as? OutgoingContent.ByteArrayContent)
+                ?.bytes()
+                ?.decodeToString()
+                .orEmpty()
+            when (request.url.encodedPath) {
+                "/v1/pos/find-payment" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    findCall++
+                    seenFindBody = bodyText
+                    if (findCall == 1) {
+                        respond(
+                            content = """
+                                {
+                                  "found": true,
+                                  "signature": "$sig",
+                                  "receipt": {
+                                    "status": "PAID",
+                                    "receivedAtomic": "5000000",
+                                    "shortfallAtomic": "0",
+                                    "slot": 888,
+                                    "confirmedAt": "2026-12-27T14:05:00.000Z",
+                                    "explorerUrl": "https://explorer.solana.com/tx/$sig"
+                                  }
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = jsonHeaders,
+                        )
+                    } else {
+                        respond(
+                            content = """{ "found": false, "signature": null, "receipt": null }""",
+                            status = HttpStatusCode.OK,
+                            headers = jsonHeaders,
+                        )
+                    }
+                }
+                "/v1/token/search" -> {
+                    assertEquals(HttpMethod.Get, request.method)
+                    assertEquals("NVDAx", request.url.parameters["q"])
+                    respond(
+                        content = """
+                            {
+                              "query": "NVDAx",
+                              "results": [
+                                {
+                                  "mint": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+                                  "symbol": "NVDAx",
+                                  "name": "NVIDIA xStock",
+                                  "priceUsd": "128.40",
+                                  "reserveUsd": "4200000.0",
+                                  "imageUrl": "https://assets.example/nvdax.png",
+                                  "isVerifiedRwa": true,
+                                  "issuerName": "xStocks"
+                                }
+                              ],
+                              "attribution": [
+                                {
+                                  "provider": "geckoterminal",
+                                  "text": "On-chain data by GeckoTerminal",
+                                  "url": "https://www.geckoterminal.com/?utm_source=solvelt&utm_medium=referral"
+                                }
+                              ]
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                else -> error("Unexpected request: ${request.method} ${request.url.encodedPath}")
+            }
+        }
+
+        val api = SolVeltApiClient(baseUrl = "https://solvelt.test", engine = engine)
+        try {
+            val found = api.findIncomingPayment(
+                FindPaymentRequestDto(
+                    merchantPubkey = merchant,
+                    expectedMint = ClusterConfig.MAINNET.usdcMint,
+                    minExpectedAtomic = "5000000",
+                    invoiceId = "SV-200",
+                    createdAfterEpochSec = 1_760_000_100L,
+                    cluster = "mainnet-beta",
+                ),
+            )
+            assertTrue(seenFindBody.contains("\"invoiceId\":\"SV-200\""))
+            assertTrue(found.found)
+            assertEquals(sig, found.signature)
+            assertEquals(VerifyReceiptStatus.PAID, found.receipt?.status)
+
+            val notFound = api.findIncomingPayment(
+                FindPaymentRequestDto(
+                    merchantPubkey = merchant,
+                    minExpectedAtomic = "5000000",
+                ),
+            )
+            assertFalse(notFound.found)
+            assertNull(notFound.signature)
+            assertNull(notFound.receipt)
+
+            val search = api.searchSolanaTokens("  NVDAx  ")
+            assertEquals("NVDAx", search.query)
+            assertEquals(1, search.results.size)
+            assertTrue(search.results[0].isVerifiedRwa)
+            assertEquals("xStocks", search.results[0].issuerName)
+            assertEquals("geckoterminal", search.attribution.first().provider)
+        } finally {
+            api.close()
+        }
+    }
+
+    @Test
+    fun `cloud receipts CRUD sends bearer token and round-trips all fields`() = runBlocking {
+        val sampleReceipt = CloudReceiptDto(
+            invoiceId = "KOPA-007",
+            cluster = "mainnet-beta",
+            fiatDisplay = "₦10,750",
+            subtotalFiatDisplay = "₦10,000",
+            taxLabel = "VAT",
+            taxRateBps = 750,
+            taxFiatDisplay = "₦750",
+            receivedDisplay = "7.81 USDC",
+            receivedUsdcEquivalent = 7.81,
+            settlementSymbol = "USDC",
+            receivedAtomic = "7810000",
+            merchantLabel = "Kopa Roasters",
+            merchantPubkey = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+            signature = "sig_cloud_007",
+            explorerUrl = "https://explorer.solana.com/tx/sig_cloud_007",
+            slot = 445566L,
+            tipPercent = 10,
+            splitCount = 2,
+            itemNote = "2x Flat White",
+            verifiedAtEpochMs = 1_760_000_500_000L,
+        )
+        var seenSaveBody = ""
+        val seenAuths = mutableListOf<String?>()
+        val engine = MockEngine { request ->
+            seenAuths.add(request.headers[HttpHeaders.Authorization])
+            val bodyText = (request.body as? OutgoingContent.ByteArrayContent)
+                ?.bytes()
+                ?.decodeToString()
+                .orEmpty()
+            when {
+                request.method == HttpMethod.Get && request.url.encodedPath == "/v1/receipts" -> respond(
+                    content = """
+                        {
+                          "receipts": [
+                            {
+                              "invoiceId": "KOPA-007",
+                              "cluster": "mainnet-beta",
+                              "fiatDisplay": "₦10,750",
+                              "subtotalFiatDisplay": "₦10,000",
+                              "taxLabel": "VAT",
+                              "taxRateBps": 750,
+                              "taxFiatDisplay": "₦750",
+                              "receivedDisplay": "7.81 USDC",
+                              "receivedUsdcEquivalent": 7.81,
+                              "settlementSymbol": "USDC",
+                              "receivedAtomic": "7810000",
+                              "merchantLabel": "Kopa Roasters",
+                              "merchantPubkey": "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+                              "signature": "sig_cloud_007",
+                              "explorerUrl": "https://explorer.solana.com/tx/sig_cloud_007",
+                              "slot": 445566,
+                              "tipPercent": 10,
+                              "splitCount": 2,
+                              "itemNote": "2x Flat White",
+                              "verifiedAtEpochMs": 1760000500000
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                request.method == HttpMethod.Post && request.url.encodedPath == "/v1/receipts" -> {
+                    seenSaveBody = bodyText
+                    respond(
+                        content = """
+                            {
+                              "ok": true,
+                              "receipt": {
+                                "invoiceId": "KOPA-007",
+                                "cluster": "mainnet-beta",
+                                "fiatDisplay": "₦10,750",
+                                "subtotalFiatDisplay": "₦10,000",
+                                "taxLabel": "VAT",
+                                "taxRateBps": 750,
+                                "taxFiatDisplay": "₦750",
+                                "receivedDisplay": "7.81 USDC",
+                                "receivedUsdcEquivalent": 7.81,
+                                "settlementSymbol": "USDC",
+                                "receivedAtomic": "7810000",
+                                "merchantLabel": "Kopa Roasters",
+                                "merchantPubkey": "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+                                "signature": "sig_cloud_007",
+                                "explorerUrl": "https://explorer.solana.com/tx/sig_cloud_007",
+                                "slot": 445566,
+                                "tipPercent": 10,
+                                "splitCount": 2,
+                                "itemNote": "2x Flat White",
+                                "verifiedAtEpochMs": 1760000500000
+                              }
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                request.method == HttpMethod.Delete && request.url.encodedPath == "/v1/receipts/sig_cloud_007" -> respond(
+                    content = """{ "ok": true }""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                else -> error("Unexpected request: ${request.method} ${request.url.encodedPath}")
+            }
+        }
+
+        val api = SolVeltApiClient(baseUrl = "https://solvelt.test", engine = engine)
+        try {
+            val saved = api.saveCloudReceipt("tok_merchant", sampleReceipt)
+            assertTrue(saved.ok)
+            assertEquals(sampleReceipt, saved.receipt)
+            assertTrue(seenSaveBody.contains("\"verifiedAtEpochMs\":1760000500000"))
+            assertTrue(seenSaveBody.contains("\"itemNote\":\"2x Flat White\""))
+
+            val list = api.fetchCloudReceipts("tok_merchant")
+            assertEquals(listOf(sampleReceipt), list.receipts)
+
+            val deleted = api.deleteCloudReceipt("tok_merchant", "sig_cloud_007")
+            assertTrue(deleted.ok)
+            assertEquals(listOf("Bearer tok_merchant", "Bearer tok_merchant", "Bearer tok_merchant"), seenAuths)
+        } finally {
+            api.close()
+        }
+    }
+
+    @Test
+    fun `fiat rates and rwa markets use TTL cache with sorted keys and forceRefresh bypass`() = runBlocking {
+        var fakeTimeMs = 1_000L
+        var fiatCalls = 0
+        var rwaCalls = 0
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/v1/fiat/rates" -> {
+                    fiatCalls++
+                    val ngn = 1300.0 + fiatCalls
+                    respond(
+                        content = """
+                            {
+                              "currencies": ["ngn", "usd"],
+                              "usdcRates": { "ngn": $ngn, "usd": 1.0 },
+                              "solRates": { "ngn": 90000.0, "usd": 69.0 },
+                              "cached": false,
+                              "updatedAt": "2026-12-27T14:00:00.000Z"
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                "/v1/rwas/solana" -> {
+                    rwaCalls++
+                    respond(
+                        content = """
+                            {
+                              "updatedAt": "2026-12-27T14:00:0$rwaCalls.000Z",
+                              "cached": false,
+                              "count": $rwaCalls,
+                              "items": []
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                else -> error("Unexpected path: ${request.url.encodedPath}")
+            }
+        }
+
+        val api = SolVeltApiClient(baseUrl = "https://solvelt.test", engine = engine)
+        api.nowMs = { fakeTimeMs }
+        try {
+            val firstFiat = api.fetchFiatRates(listOf(FiatCurrency.USD, FiatCurrency.NGN))
+            assertEquals(1, fiatCalls)
+            assertEquals(1301.0, firstFiat.usdcRates[FiatCurrency.NGN]!!, 0.0001)
+
+            // Different order hits same sorted cache key within 20s TTL
+            fakeTimeMs += 19_999L
+            val cachedFiat = api.fetchFiatRates(listOf(FiatCurrency.NGN, FiatCurrency.USD))
+            assertEquals(1, fiatCalls)
+            assertEquals(1301.0, cachedFiat.usdcRates[FiatCurrency.NGN]!!, 0.0001)
+
+            // forceRefresh bypasses cache
+            val forcedFiat = api.fetchFiatRates(listOf(FiatCurrency.NGN, FiatCurrency.USD), forceRefresh = true)
+            assertEquals(2, fiatCalls)
+            assertEquals(1302.0, forcedFiat.usdcRates[FiatCurrency.NGN]!!, 0.0001)
+
+            // After 20s TTL expires, fetches again
+            fakeTimeMs += 20_000L
+            val expiredFiat = api.fetchFiatRates(listOf(FiatCurrency.NGN, FiatCurrency.USD))
+            assertEquals(3, fiatCalls)
+            assertEquals(1303.0, expiredFiat.usdcRates[FiatCurrency.NGN]!!, 0.0001)
+
+            val firstRwa = api.fetchSolanaRwaMarkets()
+            assertEquals(1, rwaCalls)
+            assertEquals(1, firstRwa.count)
+
+            fakeTimeMs += 29_999L
+            val cachedRwa = api.fetchSolanaRwaMarkets()
+            assertEquals(1, rwaCalls)
+            assertEquals(1, cachedRwa.count)
+
+            val forcedRwa = api.fetchSolanaRwaMarkets(forceRefresh = true)
+            assertEquals(2, rwaCalls)
+            assertEquals(2, forcedRwa.count)
+
+            fakeTimeMs += 30_000L
+            val expiredRwa = api.fetchSolanaRwaMarkets()
+            assertEquals(3, rwaCalls)
+            assertEquals(3, expiredRwa.count)
+        } finally {
+            api.close()
+        }
+    }
 }

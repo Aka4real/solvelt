@@ -39,11 +39,15 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 function createSqliteD1Mock(): D1Database {
   const sqlite = new DatabaseSync(":memory:");
-  const migrationSql = fs.readFileSync(
+  const migration0001 = fs.readFileSync(
     new URL("../migrations/0001_accounts_and_merchants.sql", import.meta.url),
     "utf8",
   );
-  sqlite.exec("PRAGMA foreign_keys = ON;\n" + migrationSql);
+  const migration0002 = fs.readFileSync(
+    new URL("../migrations/0002_receipts_and_replay_guard.sql", import.meta.url),
+    "utf8",
+  );
+  sqlite.exec("PRAGMA foreign_keys = ON;\n" + migration0001 + "\n" + migration0002);
 
   const makePrepared = (sql: string, bound: SQLInputValue[] = []) => ({
     bind(...params: unknown[]) {
@@ -537,5 +541,406 @@ describe("SolVelt Auth, Onboarding & Merchant Registration Proxy Routes", () => 
     expect(linked.user.walletAddress).toBe(wallet2Base58);
     expect(linked.user.authProvider).toBe("both");
     expect(linked.merchant.receivingWallet).toBe(wallet2Base58);
+  });
+
+  it("supports authenticated cloud receipt sync CRUD scoped strictly per user", async () => {
+    const env = makeAuthEnv();
+    const SIG_1 =
+      "5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const SIG_2 =
+      "4verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const MERCHANT = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU";
+
+    // Unauthenticated rejected
+    expect((await app.request("/v1/receipts", {}, env)).status).toBe(401);
+
+    const signupA = (await (
+      await app.request(
+        "/v1/auth/signup",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: "a@shop.ng", password: "StrongPassword123" }),
+        },
+        env,
+      )
+    ).json()) as AuthResponseDto;
+
+    const signupB = (await (
+      await app.request(
+        "/v1/auth/signup",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: "b@shop.ng", password: "StrongPassword123" }),
+        },
+        env,
+      )
+    ).json()) as AuthResponseDto;
+
+    const receipt1 = {
+      invoiceId: "SV-001",
+      cluster: "devnet",
+      fiatDisplay: "₦5,000",
+      subtotalFiatDisplay: "₦4,651",
+      taxLabel: "VAT",
+      taxRateBps: 750,
+      taxFiatDisplay: "₦349",
+      receivedDisplay: "3.50 USDC",
+      receivedUsdcEquivalent: 3.5,
+      settlementSymbol: "USDC",
+      receivedAtomic: "3500000",
+      merchantLabel: "Shop A",
+      merchantPubkey: MERCHANT,
+      signature: SIG_1,
+      explorerUrl: `https://explorer.solana.com/tx/${SIG_1}?cluster=devnet`,
+      slot: 101,
+      tipPercent: 10,
+      splitCount: 2,
+      itemNote: "2x Latte",
+      verifiedAtEpochMs: 1797157000000,
+    };
+
+    const post1 = await app.request(
+      "/v1/receipts",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${signupA.token}`,
+        },
+        body: JSON.stringify(receipt1),
+      },
+      env,
+    );
+    expect(post1.status).toBe(200);
+    expect(((await post1.json()) as { ok: boolean }).ok).toBe(true);
+
+    // Upsert same signature with updated note & newer timestamp + add second receipt
+    const post1Updated = await app.request(
+      "/v1/receipts",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${signupA.token}`,
+        },
+        body: JSON.stringify({ ...receipt1, itemNote: "3x Latte" }),
+      },
+      env,
+    );
+    expect(post1Updated.status).toBe(200);
+
+    await app.request(
+      "/v1/receipts",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${signupA.token}`,
+        },
+        body: JSON.stringify({
+          ...receipt1,
+          invoiceId: "SV-002",
+          signature: SIG_2,
+          verifiedAtEpochMs: 1797158000000,
+        }),
+      },
+      env,
+    );
+
+    // List for User A returns newest first with upserted note
+    const listA = (await (
+      await app.request(
+        "/v1/receipts",
+        { headers: { Authorization: `Bearer ${signupA.token}` } },
+        env,
+      )
+    ).json()) as { receipts: Array<{ signature: string; itemNote: string; invoiceId: string }> };
+    expect(listA.receipts).toHaveLength(2);
+    expect(listA.receipts[0].invoiceId).toBe("SV-002");
+    expect(listA.receipts[1].signature).toBe(SIG_1);
+    expect(listA.receipts[1].itemNote).toBe("3x Latte");
+
+    // User B sees none and cannot delete User A's receipt
+    const listB = (await (
+      await app.request(
+        "/v1/receipts",
+        { headers: { Authorization: `Bearer ${signupB.token}` } },
+        env,
+      )
+    ).json()) as { receipts: unknown[] };
+    expect(listB.receipts).toHaveLength(0);
+
+    await app.request(
+      `/v1/receipts/${SIG_1}`,
+      { method: "DELETE", headers: { Authorization: `Bearer ${signupB.token}` } },
+      env,
+    );
+
+    const stillThere = (await (
+      await app.request(
+        "/v1/receipts",
+        { headers: { Authorization: `Bearer ${signupA.token}` } },
+        env,
+      )
+    ).json()) as { receipts: unknown[] };
+    expect(stillThere.receipts).toHaveLength(2);
+
+    // Invalid signature rejected
+    const badDel = await app.request(
+      "/v1/receipts/not-a-signature",
+      { method: "DELETE", headers: { Authorization: `Bearer ${signupA.token}` } },
+      env,
+    );
+    expect(badDel.status).toBe(400);
+
+    // User A deletes SIG_1 cleanly
+    const delA = await app.request(
+      `/v1/receipts/${SIG_1}`,
+      { method: "DELETE", headers: { Authorization: `Bearer ${signupA.token}` } },
+      env,
+    );
+    expect(delA.status).toBe(200);
+    expect(await delA.json()).toEqual({ ok: true });
+
+    const afterDel = (await (
+      await app.request(
+        "/v1/receipts",
+        { headers: { Authorization: `Bearer ${signupA.token}` } },
+        env,
+      )
+    ).json()) as { receipts: Array<{ signature: string }> };
+    expect(afterDel.receipts).toHaveLength(1);
+    expect(afterDel.receipts[0].signature).toBe(SIG_2);
+  });
+
+  it("enforces D1 atomic replay protection across /v1/pos/verify-receipt and /v1/pos/find-payment", async () => {
+    const env = makeAuthEnv();
+    const originalFetch = globalThis.fetch;
+    const SIG =
+      "5verv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const MERCHANT = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU";
+    const DEVNET_USDC = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU";
+
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string };
+        if (rpc.method === "getSignaturesForAddress") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: [{ signature: SIG, err: null, blockTime: 1797157500 }],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              slot: 888,
+              blockTime: 1797157500,
+              meta: {
+                err: null,
+                preTokenBalances: [],
+                postTokenBalances: [
+                  {
+                    mint: DEVNET_USDC,
+                    owner: MERCHANT,
+                    uiTokenAmount: { amount: "2000000", decimals: 6 },
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      };
+
+      const r1 = (await (
+        await app.request(
+          "/v1/pos/verify-receipt",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              signature: SIG,
+              merchantPubkey: MERCHANT,
+              expectedMint: DEVNET_USDC,
+              minExpectedAtomic: "2000000",
+              cluster: "devnet",
+              invoiceId: "inv-d1-1",
+            }),
+          },
+          env,
+        )
+      ).json()) as { status: string };
+      expect(r1.status).toBe("PAID");
+
+      const r1Retry = (await (
+        await app.request(
+          "/v1/pos/verify-receipt",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              signature: SIG,
+              merchantPubkey: MERCHANT,
+              expectedMint: DEVNET_USDC,
+              minExpectedAtomic: "2000000",
+              cluster: "devnet",
+              invoiceId: "inv-d1-1",
+            }),
+          },
+          env,
+        )
+      ).json()) as { status: string };
+      expect(r1Retry.status).toBe("PAID");
+
+      const r2 = (await (
+        await app.request(
+          "/v1/pos/verify-receipt",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              signature: SIG,
+              merchantPubkey: MERCHANT,
+              expectedMint: DEVNET_USDC,
+              minExpectedAtomic: "2000000",
+              cluster: "devnet",
+              invoiceId: "inv-d1-2",
+            }),
+          },
+          env,
+        )
+      ).json()) as { status: string; claimedInvoiceId: string };
+      expect(r2.status).toBe("REPLAYED");
+      expect(r2.claimedInvoiceId).toBe("inv-d1-1");
+
+      const findOther = await (
+        await app.request(
+          "/v1/pos/find-payment",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              merchantPubkey: MERCHANT,
+              expectedMint: DEVNET_USDC,
+              minExpectedAtomic: "2000000",
+              cluster: "devnet",
+              invoiceId: "inv-d1-2",
+            }),
+          },
+          env,
+        )
+      ).json();
+      expect(findOther).toEqual({ found: false, signature: null, receipt: null });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("revokes other active sessions on change-password and rate limits auth endpoints", async () => {
+    const env = makeAuthEnv();
+
+    const s1 = (await (
+      await app.request(
+        "/v1/auth/signup",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: "sec@solvelt.app",
+            password: "OldPassword123",
+            deviceLabel: "Phone 1",
+          }),
+        },
+        env,
+      )
+    ).json()) as AuthResponseDto;
+
+    const s2 = (await (
+      await app.request(
+        "/v1/auth/signin",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: "sec@solvelt.app",
+            password: "OldPassword123",
+            deviceLabel: "Phone 2",
+          }),
+        },
+        env,
+      )
+    ).json()) as AuthResponseDto;
+
+    // Change password from session 1
+    const changeRes = await app.request(
+      "/v1/auth/change-password",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${s1.token}`,
+        },
+        body: JSON.stringify({
+          currentPassword: "OldPassword123",
+          newPassword: "NewPassword456",
+        }),
+      },
+      env,
+    );
+    expect(changeRes.status).toBe(200);
+
+    // Session 1 stays valid; Session 2 is revoked
+    const me1 = await app.request(
+      "/v1/profile/me",
+      { headers: { Authorization: `Bearer ${s1.token}` } },
+      env,
+    );
+    expect(me1.status).toBe(200);
+
+    const me2 = await app.request(
+      "/v1/profile/me",
+      { headers: { Authorization: `Bearer ${s2.token}` } },
+      env,
+    );
+    expect(me2.status).toBe(401);
+
+    // Rate limit /v1/auth/wallet/nonce (20 req / 60s per IP)
+    for (let i = 0; i < 20; i++) {
+      const ok = await app.request(
+        "/v1/auth/wallet/nonce",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "cf-connecting-ip": "203.0.113.10",
+          },
+          body: "{}",
+        },
+        env,
+      );
+      expect(ok.status).toBe(200);
+    }
+    const blocked = await app.request(
+      "/v1/auth/wallet/nonce",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-connecting-ip": "203.0.113.10",
+        },
+        body: "{}",
+      },
+      env,
+    );
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
   });
 });

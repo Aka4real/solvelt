@@ -12,20 +12,35 @@ import {
   setTransactionMessageFeePayer,
   setTransactionMessageLifetimeUsingBlockhash,
   type Address,
+  type Instruction,
 } from "@solana/kit";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  MEMO_PROGRAM_ID,
   SYSTEM_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   USDC_DECIMALS,
 } from "../constants.js";
 
 const addressEncoder = getAddressEncoder();
+const textEncoder = new TextEncoder();
 
 function le64(value: bigint): Uint8Array {
   const bytes = new Uint8Array(8);
   new DataView(bytes.buffer).setBigUint64(0, value, true);
   return bytes;
+}
+
+function buildOptionalMemoInstruction(payerAddr: Address, memo?: string | null): Instruction | null {
+  const trimmed = memo?.trim() ?? "";
+  if (!trimmed) return null;
+  const data = textEncoder.encode(trimmed);
+  if (data.byteLength > 64) return null;
+  return {
+    programAddress: address(MEMO_PROGRAM_ID),
+    accounts: [{ address: payerAddr, role: AccountRole.READONLY_SIGNER }],
+    data,
+  };
 }
 
 export async function deriveAssociatedTokenAddress(
@@ -51,6 +66,7 @@ export async function buildUsdcDirectTxBase64(params: {
   blockhash: string;
   lastValidBlockHeight: bigint;
   decimals?: number;
+  memo?: string | null;
 }): Promise<string> {
   if (params.amountAtomic <= 0n) {
     throw new Error("amountAtomic must be positive");
@@ -73,6 +89,36 @@ export async function buildUsdcDirectTxBase64(params: {
   transferData.set(le64(params.amountAtomic), 1);
   transferData[9] = decimals & 0xff;
 
+  const instructions: Instruction[] = [
+    {
+      programAddress: ataProgAddr,
+      accounts: [
+        { address: payerAddr, role: AccountRole.WRITABLE_SIGNER },
+        { address: destAta, role: AccountRole.WRITABLE },
+        { address: merchantAddr, role: AccountRole.READONLY },
+        { address: mintAddr, role: AccountRole.READONLY },
+        { address: sysProgAddr, role: AccountRole.READONLY },
+        { address: tokenProgAddr, role: AccountRole.READONLY },
+      ],
+      data: new Uint8Array([1]), // CreateIdempotent
+    },
+    {
+      programAddress: tokenProgAddr,
+      accounts: [
+        { address: sourceAta, role: AccountRole.WRITABLE },
+        { address: mintAddr, role: AccountRole.READONLY },
+        { address: destAta, role: AccountRole.WRITABLE },
+        { address: payerAddr, role: AccountRole.WRITABLE_SIGNER },
+      ],
+      data: transferData,
+    },
+  ];
+
+  const memoIx = buildOptionalMemoInstruction(payerAddr, params.memo);
+  if (memoIx) {
+    instructions.push(memoIx);
+  }
+
   const message = pipe(
     createTransactionMessage({ version: "legacy" }),
     (tx) => setTransactionMessageFeePayer(payerAddr, tx),
@@ -84,34 +130,7 @@ export async function buildUsdcDirectTxBase64(params: {
         },
         tx,
       ),
-    (tx) =>
-      appendTransactionMessageInstructions(
-        [
-          {
-            programAddress: ataProgAddr,
-            accounts: [
-              { address: payerAddr, role: AccountRole.WRITABLE_SIGNER },
-              { address: destAta, role: AccountRole.WRITABLE },
-              { address: merchantAddr, role: AccountRole.READONLY },
-              { address: mintAddr, role: AccountRole.READONLY },
-              { address: sysProgAddr, role: AccountRole.READONLY },
-              { address: tokenProgAddr, role: AccountRole.READONLY },
-            ],
-            data: new Uint8Array([1]), // CreateIdempotent
-          },
-          {
-            programAddress: tokenProgAddr,
-            accounts: [
-              { address: sourceAta, role: AccountRole.WRITABLE },
-              { address: mintAddr, role: AccountRole.READONLY },
-              { address: destAta, role: AccountRole.WRITABLE },
-              { address: payerAddr, role: AccountRole.WRITABLE_SIGNER },
-            ],
-            data: transferData,
-          },
-        ],
-        tx,
-      ),
+    (tx) => appendTransactionMessageInstructions(instructions, tx),
   );
 
   const compiled = compileTransaction(message);
@@ -124,6 +143,7 @@ export function buildSolDirectTxBase64(params: {
   lamports: bigint;
   blockhash: string;
   lastValidBlockHeight: bigint;
+  memo?: string | null;
 }): string {
   if (params.lamports <= 0n) {
     throw new Error("lamports must be positive");
@@ -138,6 +158,22 @@ export function buildSolDirectTxBase64(params: {
   view.setUint32(0, 2, true);
   view.setBigUint64(4, params.lamports, true);
 
+  const instructions: Instruction[] = [
+    {
+      programAddress: sysProgAddr,
+      accounts: [
+        { address: payerAddr, role: AccountRole.WRITABLE_SIGNER },
+        { address: merchantAddr, role: AccountRole.WRITABLE },
+      ],
+      data,
+    },
+  ];
+
+  const memoIx = buildOptionalMemoInstruction(payerAddr, params.memo);
+  if (memoIx) {
+    instructions.push(memoIx);
+  }
+
   const message = pipe(
     createTransactionMessage({ version: "legacy" }),
     (tx) => setTransactionMessageFeePayer(payerAddr, tx),
@@ -149,20 +185,7 @@ export function buildSolDirectTxBase64(params: {
         },
         tx,
       ),
-    (tx) =>
-      appendTransactionMessageInstructions(
-        [
-          {
-            programAddress: sysProgAddr,
-            accounts: [
-              { address: payerAddr, role: AccountRole.WRITABLE_SIGNER },
-              { address: merchantAddr, role: AccountRole.WRITABLE },
-            ],
-            data,
-          },
-        ],
-        tx,
-      ),
+    (tx) => appendTransactionMessageInstructions(instructions, tx),
   );
 
   const compiled = compileTransaction(message);

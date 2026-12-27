@@ -124,6 +124,7 @@ data class TapSettleInvoice(
     val statusMessage: String? = null,
     val itemNote: String = "",
     val merchantProfile: MerchantInvoiceSnapshot? = null,
+    val createdAtEpochSec: Long = System.currentTimeMillis() / 1000L,
 ) {
     val effectiveMerchantPubkey: String?
         get() = quote?.merchantPubkey ?: resolvedMerchantPubkey
@@ -157,6 +158,11 @@ data class TapSettleUiState(
     val externalSignatureInput: String = "",
     val nfcAvailable: Boolean = false,
     val nfcBroadcastActive: Boolean = false,
+    val merchantAutoWatchActive: Boolean = false,
+    val merchantAutoWatchStatus: String? = null,
+    val pendingClusterSwitchUri: String? = null,
+    val pendingClusterTarget: ClusterConfig? = null,
+    val cloudReceiptsSyncing: Boolean = false,
     val isBusy: Boolean = false,
     val busyLabel: String? = null,
     val errorMessage: String? = null,

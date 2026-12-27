@@ -1199,10 +1199,12 @@ internal fun SettlementOutcomeCard(
                 PaymentStage.UNDERPAID, PaymentStage.FAILED -> {
                     val isUnderpaid = invoice.stage == PaymentStage.UNDERPAID ||
                         verify?.status == VerifyReceiptStatus.UNDERPAID
+                    val isReplayed = verify?.status == VerifyReceiptStatus.REPLAYED
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
                         color = if (isUnderpaid) sem.warningContainer else cs.errorContainer,
+                        border = if (isReplayed) BorderStroke(1.5.dp, cs.error) else null,
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -1217,7 +1219,11 @@ internal fun SettlementOutcomeCard(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Text(
-                                    text = if (isUnderpaid) "Confirmed Underpayment" else "Verification Failed",
+                                    text = when {
+                                        isReplayed -> "Replay Blocked — Do Not Release Goods"
+                                        isUnderpaid -> "Confirmed Underpayment"
+                                        else -> "Verification Failed"
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isUnderpaid) sem.onWarningContainer else cs.onErrorContainer,
@@ -1236,7 +1242,7 @@ internal fun SettlementOutcomeCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (!invoice.signature.isNullOrBlank()) {
+                        if (!isReplayed && !invoice.signature.isNullOrBlank()) {
                             Button(
                                 onClick = onRetryVerify,
                                 enabled = !uiState.isBusy,

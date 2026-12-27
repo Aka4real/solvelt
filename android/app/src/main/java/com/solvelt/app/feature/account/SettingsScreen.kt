@@ -3,6 +3,7 @@ package com.solvelt.app.feature.account
 import android.net.Uri
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,15 +37,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solanamobile.seekerconnect.compose.SeekerConnectButton
 import com.solanamobile.seekerconnect.compose.SeekerConnectButtonVariant
 import com.solvelt.app.BuildConfig
 import com.solvelt.app.R
+import com.solvelt.app.TestTxState
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.system.LensRugXrayTileService
 import com.solvelt.app.core.system.SolVeltQuickTileHelper
@@ -76,6 +80,9 @@ fun SettingsScreen(
     onSaveMerchantProfile: () -> Unit,
     onChangePassword: (currentPassword: String?, newPassword: String, email: String?, onDone: () -> Unit) -> Unit,
     onClearMessages: () -> Unit,
+    testTx: TestTxState = TestTxState.Idle,
+    walletConnected: Boolean = connectedWalletPubkey != null,
+    onTestSignAndBroadcast: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -614,6 +621,128 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("Add X-Ray Tile", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        if (cluster == ClusterConfig.DEVNET || testTx != TestTxState.Idle) {
+            DeveloperDiagnosticsCard(
+                cluster = cluster,
+                walletConnected = walletConnected,
+                testTx = testTx,
+                onRun = onTestSignAndBroadcast,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DeveloperDiagnosticsCard(
+    cluster: ClusterConfig,
+    walletConnected: Boolean,
+    testTx: TestTxState,
+    onRun: () -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val showBody = expanded || testTx != TestTxState.Idle
+    val canRun = cluster == ClusterConfig.DEVNET &&
+        walletConnected &&
+        testTx !is TestTxState.Working
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Developer Diagnostics",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Wallet spine check (Devnet 0.0001 SOL)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    enabled = testTx == TestTxState.Idle,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(if (showBody) "Hide" else "Show")
+                }
+            }
+
+            if (showBody) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    "Sends 0.0001 SOL from your wallet to itself on Devnet, signed with signTransactions and broadcast by the app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = onRun,
+                    shapes = ButtonDefaults.shapes(),
+                    enabled = canRun,
+                ) {
+                    Text("Test Devnet Sign & Broadcast")
+                }
+                if (cluster != ClusterConfig.DEVNET) {
+                    Text(
+                        "Switch to Devnet Sandbox to run this test.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                when (testTx) {
+                    TestTxState.Idle -> Unit
+                    is TestTxState.Working -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LoadingIndicator(modifier = Modifier.size(24.dp))
+                        Text(testTx.step, style = MaterialTheme.typography.bodySmall)
+                    }
+                    is TestTxState.Failure -> Text(
+                        testTx.message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    is TestTxState.Success -> {
+                        Text(
+                            "Submitted. Signature:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.semantic.success,
+                        )
+                        Text(
+                            text = testTx.signature,
+                            color = MaterialTheme.colorScheme.primary,
+                            textDecoration = TextDecoration.Underline,
+                            style = SolVeltTextStyles.Address,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { uriHandler.openUri(testTx.explorerUrl) },
+                        )
                     }
                 }
             }

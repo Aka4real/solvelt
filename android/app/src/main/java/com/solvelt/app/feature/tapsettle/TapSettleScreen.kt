@@ -76,6 +76,8 @@ fun TapSettleScreen(
     onExecuteMainnetSweep: () -> Unit = {},
     onExecuteDevnetVaultSweep: () -> Unit = {},
     onSwitchToMainnet: () -> Unit = {},
+    onSwitchClusterAndLoadPendingUri: () -> Unit = {},
+    onToggleMerchantAutoWatch: () -> Unit = {},
 ) {
     if (uiState.showQrScanner) {
         QrScannerSheet(
@@ -97,8 +99,11 @@ fun TapSettleScreen(
         )
 
         uiState.errorMessage?.let { msg ->
+            val target = uiState.pendingClusterTarget
             TapSettleErrorBanner(
                 message = msg,
+                actionLabel = target?.let { "Switch to ${it.label} & Load Bill" },
+                onAction = if (target != null) onSwitchClusterAndLoadPendingUri else null,
                 onDismiss = onDismissError,
             )
         }
@@ -150,6 +155,7 @@ fun TapSettleScreen(
                         onExecuteMainnetSweep = onExecuteMainnetSweep,
                         onExecuteDevnetVaultSweep = onExecuteDevnetVaultSweep,
                         onSwitchToMainnet = onSwitchToMainnet,
+                        onToggleMerchantAutoWatch = onToggleMerchantAutoWatch,
                     )
                 }
                 TapSettleMode.BUYER -> {

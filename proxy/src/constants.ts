@@ -7,6 +7,71 @@ export const SOL_MINT = "So11111111111111111111111111111111111111112";
 export const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
 export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const ASSOCIATED_TOKEN_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+export const MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
+
+export interface RegulatedStablecoinIssuer {
+  symbol: string;
+  name: string;
+  coinId: string;
+  issuerId: string;
+  issuerName: string;
+}
+
+/**
+ * Canonical exact-mint registry of regulated Solana Mainnet stablecoin issuers.
+ * Always match strictly by exact canonical mint address — never by symbol.
+ */
+export const REGULATED_STABLECOIN_ISSUERS: Readonly<Record<string, RegulatedStablecoinIssuer>> = {
+  [USDC_MINT_MAINNET]: {
+    symbol: "USDC",
+    name: "USD Coin",
+    coinId: "usd-coin",
+    issuerId: "circle",
+    issuerName: "Circle Internet Financial",
+  },
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: {
+    symbol: "USDT",
+    name: "Tether",
+    coinId: "tether",
+    issuerId: "tether",
+    issuerName: "Tether",
+  },
+  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": {
+    symbol: "PYUSD",
+    name: "PayPal USD",
+    coinId: "paypal-usd",
+    issuerId: "paxos",
+    issuerName: "Paxos Trust Company",
+  },
+  HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr: {
+    symbol: "EURC",
+    name: "EURC",
+    coinId: "euro-coin",
+    issuerId: "circle",
+    issuerName: "Circle Internet Financial",
+  },
+  USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA: {
+    symbol: "USDS",
+    name: "USDS",
+    coinId: "usds",
+    issuerId: "sky",
+    issuerName: "Sky Protocol",
+  },
+  "9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u": {
+    symbol: "FDUSD",
+    name: "First Digital USD",
+    coinId: "first-digital-usd",
+    issuerId: "first-digital",
+    issuerName: "First Digital",
+  },
+};
+
+export function getRegulatedStablecoinIssuer(mint: string): RegulatedStablecoinIssuer | null {
+  if (!mint) return null;
+  return Object.prototype.hasOwnProperty.call(REGULATED_STABLECOIN_ISSUERS, mint)
+    ? REGULATED_STABLECOIN_ISSUERS[mint]
+    : null;
+}
 
 export const USDC_DECIMALS = 6;
 export const SOL_DECIMALS = 9;

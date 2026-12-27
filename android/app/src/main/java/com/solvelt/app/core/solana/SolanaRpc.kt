@@ -256,23 +256,35 @@ class SolanaRpc(private val rpcUrl: String) {
             meta: JSONObject,
             merchantPubkey: String,
         ): BigInteger {
-            val keys = tx.optJSONObject("transaction")
+            if (merchantPubkey.isEmpty()) return BigInteger.ZERO
+            val messageKeys = tx.optJSONObject("transaction")
                 ?.optJSONObject("message")
                 ?.optJSONArray("accountKeys")
                 ?: return BigInteger.ZERO
-            var targetIdx = -1
-            for (i in 0 until keys.length()) {
-                val raw = keys.opt(i)
-                val key = when (raw) {
-                    is String -> raw
-                    is JSONObject -> raw.optString("pubkey")
-                    else -> null
-                }
-                if (key == merchantPubkey) {
-                    targetIdx = i
-                    break
+            val loadedAddresses = meta.optJSONObject("loadedAddresses")
+            val writableKeys = loadedAddresses?.optJSONArray("writable")
+            val readonlyKeys = loadedAddresses?.optJSONArray("readonly")
+
+            val allKeys = ArrayList<String>(
+                messageKeys.length() + (writableKeys?.length() ?: 0) + (readonlyKeys?.length() ?: 0),
+            )
+            fun appendKeys(array: JSONArray?) {
+                if (array == null) return
+                for (i in 0 until array.length()) {
+                    val raw = array.opt(i)
+                    val key = when (raw) {
+                        is String -> raw
+                        is JSONObject -> raw.optString("pubkey")
+                        else -> null
+                    }
+                    allKeys.add(key.orEmpty())
                 }
             }
+            appendKeys(messageKeys)
+            appendKeys(writableKeys)
+            appendKeys(readonlyKeys)
+
+            val targetIdx = allKeys.indexOf(merchantPubkey)
             if (targetIdx < 0) return BigInteger.ZERO
             val preBalances = meta.optJSONArray("preBalances") ?: return BigInteger.ZERO
             val postBalances = meta.optJSONArray("postBalances") ?: return BigInteger.ZERO

@@ -2,7 +2,7 @@ export type Cluster = "devnet" | "mainnet-beta";
 
 export type RouteMode = "USDC_DIRECT" | "SOL_DIRECT_DEVNET" | "JUP_V2_EXACT_IN";
 
-export type VerifyReceiptStatus = "PAID" | "UNDERPAID" | "PENDING" | "FAILED";
+export type VerifyReceiptStatus = "PAID" | "UNDERPAID" | "PENDING" | "FAILED" | "REPLAYED";
 
 export interface Env {
   SOLVELT_KV: KVNamespace;
@@ -103,3 +103,25 @@ export interface WalletNonceResponseDto {
   message: string;
 }
 
+export interface CloudReceiptDto {
+  invoiceId: string;
+  cluster: string;
+  fiatDisplay: string;
+  subtotalFiatDisplay: string;
+  taxLabel: string;
+  taxRateBps: number;
+  taxFiatDisplay: string;
+  receivedDisplay: string;
+  receivedUsdcEquivalent: number;
+  settlementSymbol: string;
+  receivedAtomic: string;
+  merchantLabel: string;
+  merchantPubkey: string;
+  signature: string;
+  explorerUrl: string;
+  slot: number | null;
+  tipPercent: number;
+  splitCount: number;
+  itemNote: string;
+  verifiedAtEpochMs: number;
+}

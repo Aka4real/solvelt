@@ -5,7 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.network.CloudReceiptDto
 import com.solvelt.app.core.network.FiatCurrency
+import com.solvelt.app.core.network.FindPaymentRequestDto
 import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.network.PosExecuteRequestDto
 import com.solvelt.app.core.network.PosExecuteResponseDto
@@ -57,7 +59,7 @@ class TapSettleController(
     nfcAvailable: Boolean = false,
     appContext: android.content.Context? = null,
     private val receiptStore: TapSettleReceiptStore? = appContext?.let(::TapSettleReceiptStore),
-    accountState: StateFlow<AccountUiState>? = null,
+    private val accountState: StateFlow<AccountUiState>? = null,
     private val soundbox: TapSettleSoundbox? = appContext?.let(::TapSettleSoundbox),
     private val catalogStore: TapSettleCatalogStore? = appContext?.let(::TapSettleCatalogStore),
 ) {
@@ -82,8 +84,11 @@ class TapSettleController(
     val state: StateFlow<TapSettleUiState> = _state.asStateFlow()
 
     private var activeJob: Job? = null
+    private var merchantWatchJob: Job? = null
+    private var cloudSyncJob: Job? = null
     private var tokensJob: Job? = null
     private var sweepJob: Job? = null
+    private var lastSyncedAuthToken: String? = null
 
     init {
         scope.launch { refreshRatesInternal() }
@@ -124,6 +129,17 @@ class TapSettleController(
                     catalogItems = refreshedCatalog,
                 )
             }
+
+            val token = acct.authToken?.takeIf { it.isNotBlank() }
+            if (token != lastSyncedAuthToken) {
+                lastSyncedAuthToken = token
+                if (token != null) {
+                    syncCloudReceipts(token)
+                } else {
+                    cloudSyncJob?.cancel()
+                    _state.update { it.copy(cloudReceiptsSyncing = false) }
+                }
+            }
         }?.launchIn(scope)
 
         // Switching clusters invalidates any open invoice and reloads liquid tokens on the new cluster.
@@ -131,16 +147,23 @@ class TapSettleController(
             .drop(1)
             .onEach { newCluster ->
                 activeJob?.cancel()
+                merchantWatchJob?.cancel()
                 NdefInvoiceStore.clear()
                 _state.update {
+                    val preservePending = it.pendingClusterTarget == newCluster &&
+                        !it.pendingClusterSwitchUri.isNullOrBlank()
                     it.copy(
                         invoice = null,
                         buyerTokens = emptyList(),
                         buyerTokensError = null,
                         nfcBroadcastActive = false,
+                        merchantAutoWatchActive = false,
+                        merchantAutoWatchStatus = null,
                         isBusy = false,
                         busyLabel = null,
-                        errorMessage = null,
+                        errorMessage = if (preservePending) it.errorMessage else null,
+                        pendingClusterSwitchUri = if (preservePending) it.pendingClusterSwitchUri else null,
+                        pendingClusterTarget = if (preservePending) it.pendingClusterTarget else null,
                     )
                 }
                 val pubkey = connectedPubkeyFromWallet()
@@ -185,7 +208,17 @@ class TapSettleController(
     }
 
     fun selectMode(mode: TapSettleMode, cluster: ClusterConfig, connectedPubkey: String?) {
-        _state.update { it.copy(activeMode = mode, errorMessage = null) }
+        if (mode == TapSettleMode.BUYER) {
+            merchantWatchJob?.cancel()
+        }
+        _state.update {
+            it.copy(
+                activeMode = mode,
+                merchantAutoWatchActive = if (mode == TapSettleMode.BUYER) false else it.merchantAutoWatchActive,
+                merchantAutoWatchStatus = if (mode == TapSettleMode.BUYER) null else it.merchantAutoWatchStatus,
+                errorMessage = null,
+            )
+        }
         if (mode == TapSettleMode.BUYER && connectedPubkey != null) {
             loadBuyerLiquidTokens(cluster, connectedPubkey)
         }
@@ -271,6 +304,8 @@ class TapSettleController(
     }
 
     fun shutdown() {
+        merchantWatchJob?.cancel()
+        cloudSyncJob?.cancel()
         soundbox?.shutdown()
     }
 
@@ -425,11 +460,18 @@ class TapSettleController(
     }
 
     fun dismissError() {
-        _state.update { it.copy(errorMessage = null) }
+        _state.update {
+            it.copy(
+                errorMessage = null,
+                pendingClusterSwitchUri = null,
+                pendingClusterTarget = null,
+            )
+        }
     }
 
     fun resetInvoice() {
         activeJob?.cancel()
+        merchantWatchJob?.cancel()
         NdefInvoiceStore.clear()
         _state.update {
             it.copy(
@@ -437,28 +479,37 @@ class TapSettleController(
                 itemNote = "",
                 cartQuantities = emptyMap(),
                 nfcBroadcastActive = false,
+                merchantAutoWatchActive = false,
+                merchantAutoWatchStatus = null,
                 externalSignatureInput = "",
                 isBusy = false,
                 busyLabel = null,
                 errorMessage = null,
+                pendingClusterSwitchUri = null,
+                pendingClusterTarget = null,
             )
         }
     }
 
     fun createInvoice(cluster: ClusterConfig, connectedPubkey: String?) {
         scope.launch {
-            createInvoiceInternal(cluster, connectedPubkey)
+            createInvoiceInternal(cluster, connectedPubkey, startAutoWatch = true)
         }
     }
 
     fun simulateTapCheckout(cluster: ClusterConfig, connectedPubkey: String?) {
         activeJob?.cancel()
+        merchantWatchJob?.cancel()
         activeJob = scope.launch {
-            val invoice = _state.value.invoice ?: createInvoiceInternal(cluster, connectedPubkey) ?: return@launch
+            val invoice = _state.value.invoice
+                ?: createInvoiceInternal(cluster, connectedPubkey, startAutoWatch = false)
+                ?: return@launch
             _state.update {
                 it.copy(
                     activeMode = TapSettleMode.BUYER,
                     showQrScanner = false,
+                    merchantAutoWatchActive = false,
+                    merchantAutoWatchStatus = null,
                     errorMessage = null,
                 )
             }
@@ -466,24 +517,73 @@ class TapSettleController(
         }
     }
 
+    fun toggleMerchantAutoWatch() {
+        if (merchantWatchJob?.isActive == true || _state.value.merchantAutoWatchActive) {
+            merchantWatchJob?.cancel()
+            _state.update {
+                it.copy(
+                    merchantAutoWatchActive = false,
+                    merchantAutoWatchStatus = "Auto-watch paused",
+                )
+            }
+            return
+        }
+        val current = _state.value.invoice ?: return
+        if (current.stage != PaymentStage.CREATED ||
+            current.cluster != wallet.cluster.value ||
+            _state.value.activeMode != TapSettleMode.MERCHANT
+        ) {
+            return
+        }
+        startMerchantAutoWatch(current, current.cluster, immediateFirstPoll = true)
+    }
+
+    fun consumePendingClusterUri(newCluster: ClusterConfig, connectedPubkey: String?) {
+        val snap = _state.value
+        val pendingUri = snap.pendingClusterSwitchUri ?: return
+        val pendingTarget = snap.pendingClusterTarget ?: return
+        if (pendingTarget != newCluster) return
+        _state.update {
+            it.copy(
+                pendingClusterSwitchUri = null,
+                pendingClusterTarget = null,
+                errorMessage = null,
+            )
+        }
+        ingestSolanaPayUri(pendingUri, newCluster, connectedPubkey)
+    }
+
     fun ingestSolanaPayUri(rawUri: String, cluster: ClusterConfig, connectedPubkey: String?) {
         val parsed = TapSettleUri.parseSolanaPayUri(rawUri)
         if (parsed == null) {
-            _state.update { it.copy(errorMessage = "Invalid Solana Pay URI. Expected solana:<merchant>?amount=...") }
+            _state.update {
+                it.copy(
+                    errorMessage = "Invalid Solana Pay URI. Expected solana:<merchant>?amount=...",
+                    pendingClusterSwitchUri = null,
+                    pendingClusterTarget = null,
+                )
+            }
             return
         }
 
         val uriMint = parsed.splToken
         if (uriMint != null && uriMint != cluster.usdcMint) {
-            val expectedClusterLabel = when (uriMint) {
-                ClusterConfig.DEVNET.usdcMint -> ClusterConfig.DEVNET.label
-                ClusterConfig.MAINNET.usdcMint -> ClusterConfig.MAINNET.label
-                else -> "a different token/cluster ($uriMint)"
+            val targetCluster = when (uriMint) {
+                ClusterConfig.DEVNET.usdcMint -> ClusterConfig.DEVNET
+                ClusterConfig.MAINNET.usdcMint -> ClusterConfig.MAINNET
+                else -> null
             }
+            val expectedClusterLabel = targetCluster?.label ?: "a different token/cluster ($uriMint)"
             _state.update {
                 it.copy(
                     showQrScanner = false,
-                    errorMessage = "Invoice is scoped for $expectedClusterLabel. Switch the cluster toggle at the top to match.",
+                    errorMessage = if (targetCluster != null) {
+                        "Invoice is scoped for $expectedClusterLabel. Switch clusters to load this bill."
+                    } else {
+                        "Invoice is scoped for $expectedClusterLabel. Switch the cluster toggle at the top to match."
+                    },
+                    pendingClusterSwitchUri = if (targetCluster != null) rawUri else null,
+                    pendingClusterTarget = targetCluster,
                 )
             }
             return
@@ -496,6 +596,8 @@ class TapSettleController(
                 it.copy(
                     showQrScanner = false,
                     errorMessage = "Solana Pay URI must include a positive USDC amount.",
+                    pendingClusterSwitchUri = null,
+                    pendingClusterTarget = null,
                 )
             }
             return
@@ -530,6 +632,7 @@ class TapSettleController(
             selectedTokenDecimals = TapSettleStateMachine.USDC_DECIMALS,
         )
 
+        merchantWatchJob?.cancel()
         NdefInvoiceStore.clear()
         _state.update {
             it.copy(
@@ -538,7 +641,11 @@ class TapSettleController(
                 manualUriInput = rawUri,
                 invoice = invoice,
                 nfcBroadcastActive = false,
+                merchantAutoWatchActive = false,
+                merchantAutoWatchStatus = null,
                 errorMessage = null,
+                pendingClusterSwitchUri = null,
+                pendingClusterTarget = null,
             )
         }
 
@@ -664,7 +771,13 @@ class TapSettleController(
             return
         }
 
-        val withSig = if (current.stage == PaymentStage.CREATED || current.stage == PaymentStage.QUOTED) {
+        val withSig = if (current.stage == PaymentStage.CREATED) {
+            TapSettleStateMachine.transition(current, PaymentStage.SUBMITTED).copy(
+                signature = trimmedSig,
+                explorerUrl = cluster.explorerTxUrl(trimmedSig),
+                statusMessage = "Checking signature on ${cluster.label}…",
+            )
+        } else if (current.stage == PaymentStage.QUOTED) {
             current.copy(
                 stage = PaymentStage.SUBMITTED,
                 signature = trimmedSig,
@@ -677,7 +790,15 @@ class TapSettleController(
                 explorerUrl = cluster.explorerTxUrl(trimmedSig),
             )
         }
-        _state.update { it.copy(invoice = withSig, errorMessage = null) }
+        merchantWatchJob?.cancel()
+        _state.update {
+            it.copy(
+                invoice = withSig,
+                merchantAutoWatchActive = false,
+                merchantAutoWatchStatus = null,
+                errorMessage = null,
+            )
+        }
 
         activeJob?.cancel()
         activeJob = scope.launch {
@@ -714,6 +835,7 @@ class TapSettleController(
     private suspend fun createInvoiceInternal(
         cluster: ClusterConfig,
         connectedPubkey: String?,
+        startAutoWatch: Boolean = true,
     ): TapSettleInvoice? {
         val snap = _state.value
         val merchantInput = when (snap.merchantMode) {
@@ -841,13 +963,21 @@ class TapSettleController(
             false
         }
 
+        merchantWatchJob?.cancel()
         _state.update {
             it.copy(
                 invoice = invoice,
                 nfcBroadcastActive = nfcActive,
+                merchantAutoWatchActive = false,
+                merchantAutoWatchStatus = null,
                 externalSignatureInput = "",
                 errorMessage = null,
+                pendingClusterSwitchUri = null,
+                pendingClusterTarget = null,
             )
+        }
+        if (startAutoWatch) {
+            startMerchantAutoWatch(invoice, cluster, immediateFirstPoll = false)
         }
         return invoice
     }
@@ -1226,6 +1356,7 @@ class TapSettleController(
                         requestId = quote.requestId,
                         routeMode = quote.routeMode,
                         cluster = cluster.proxyCluster,
+                        lastValidBlockHeight = quote.lastValidBlockHeight,
                     ),
                 )
             } catch (e: SolVeltApiException) {
@@ -1288,12 +1419,18 @@ class TapSettleController(
         val minExpectedAtomic = current.expectedSettlementAtomic
 
         for (attempt in 1..MAX_VERIFY_ATTEMPTS) {
+            val live = _state.value.invoice
+            if (live == null || live.invoiceId != current.invoiceId || live.cluster != cluster) {
+                return
+            }
             val verify = verifyOnce(
                 cluster = cluster,
                 signature = sig,
                 merchantPubkey = merchantPubkey,
                 expectedMint = expectedMint,
                 minExpectedAtomic = minExpectedAtomic,
+                invoiceId = current.invoiceId,
+                createdAfterEpochSec = current.createdAtEpochSec,
             )
 
             when (verify.status) {
@@ -1309,8 +1446,16 @@ class TapSettleController(
                             explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
                             statusMessage = buildPaidMessage(expectedMint, verify.receivedAtomic),
                         )
+                        merchantWatchJob?.cancel()
                         NdefInvoiceStore.clear()
-                        _state.update { it.copy(invoice = paid, nfcBroadcastActive = false) }
+                        _state.update {
+                            it.copy(
+                                invoice = paid,
+                                nfcBroadcastActive = false,
+                                merchantAutoWatchActive = false,
+                                merchantAutoWatchStatus = null,
+                            )
+                        }
                         persistPaidInvoice(
                             paid = paid,
                             cluster = cluster,
@@ -1318,26 +1463,21 @@ class TapSettleController(
                             receivedAtomic = verify.receivedAtomic,
                             slot = verify.slot,
                         )
-                        if (_state.value.soundboxEnabled) {
-                            val receivedStr = if (expectedMint == SolanaPda.SOL_MINT_BASE58) {
-                                "+${TapSettleStateMachine.formatRawTokenAmount(verify.receivedAtomic, 9)} SOL"
-                            } else {
-                                "+${TapSettleStateMachine.formatRawTokenAmount(verify.receivedAtomic, TapSettleStateMachine.USDC_DECIMALS)} USDC"
-                            }
-                            soundbox?.announcePaid(
-                                fiatDisplay = paid.fiatDisplay,
-                                receivedDisplay = receivedStr,
-                                merchantLabel = paid.merchantLabel,
-                                itemNote = paid.itemNote,
-                            )
-                        }
+                        announcePaidSoundbox(paid, expectedMint, verify.receivedAtomic)
                         return
                     } else {
                         val underpaid = TapSettleStateMachine.transition(current, PaymentStage.UNDERPAID).copy(
                             verifyResult = verify,
                             statusMessage = "Confirmed receipt (${verify.receivedAtomic}) is below minimum expected ($minExpectedAtomic).",
                         )
-                        _state.update { it.copy(invoice = underpaid) }
+                        merchantWatchJob?.cancel()
+                        _state.update {
+                            it.copy(
+                                invoice = underpaid,
+                                merchantAutoWatchActive = false,
+                                merchantAutoWatchStatus = null,
+                            )
+                        }
                         if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = true)
                         return
                     }
@@ -1353,8 +1493,41 @@ class TapSettleController(
                         explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
                         statusMessage = "Confirmed on-chain, but balance delta is underpaid (shortfall: ${verify.shortfallAtomic} base units).",
                     )
-                    _state.update { it.copy(invoice = underpaid) }
+                    merchantWatchJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            invoice = underpaid,
+                            merchantAutoWatchActive = false,
+                            merchantAutoWatchStatus = null,
+                        )
+                    }
                     if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = true)
+                    return
+                }
+                VerifyReceiptStatus.REPLAYED -> {
+                    val details = buildList {
+                        verify.claimedInvoiceId?.takeIf { it.isNotBlank() }?.let { add("Invoice: $it") }
+                        verify.reason?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }.joinToString(" • ")
+                    val banner = if (details.isNotBlank()) {
+                        "Replay Blocked: this transaction was already used for another invoice. Do not release goods. ($details)"
+                    } else {
+                        "Replay Blocked: this transaction was already used for another invoice. Do not release goods."
+                    }
+                    val failed = TapSettleStateMachine.transition(current, PaymentStage.FAILED).copy(
+                        verifyResult = verify,
+                        explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
+                        statusMessage = banner,
+                    )
+                    merchantWatchJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            invoice = failed,
+                            merchantAutoWatchActive = false,
+                            merchantAutoWatchStatus = null,
+                        )
+                    }
+                    if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = false)
                     return
                 }
                 VerifyReceiptStatus.FAILED -> {
@@ -1363,7 +1536,14 @@ class TapSettleController(
                         explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
                         statusMessage = "Transaction failed on-chain (meta.err != null).",
                     )
-                    _state.update { it.copy(invoice = failed) }
+                    merchantWatchJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            invoice = failed,
+                            merchantAutoWatchActive = false,
+                            merchantAutoWatchStatus = null,
+                        )
+                    }
                     if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = false)
                     return
                 }
@@ -1384,7 +1564,7 @@ class TapSettleController(
 
         _state.update { state ->
             val inv = state.invoice
-            if (inv != null && inv.stage == PaymentStage.SUBMITTED) {
+            if (inv != null && inv.invoiceId == current.invoiceId && inv.stage == PaymentStage.SUBMITTED) {
                 state.copy(
                     invoice = inv.copy(
                         statusMessage = "Still awaiting finality. Tap Re-verify On-Chain in a few seconds.",
@@ -1396,12 +1576,205 @@ class TapSettleController(
         }
     }
 
+    private fun startMerchantAutoWatch(
+        invoice: TapSettleInvoice,
+        cluster: ClusterConfig,
+        immediateFirstPoll: Boolean,
+    ) {
+        merchantWatchJob?.cancel()
+        val merchantPubkey = invoice.effectiveMerchantPubkey
+        if (merchantPubkey.isNullOrBlank()) {
+            _state.update {
+                it.copy(
+                    merchantAutoWatchActive = false,
+                    merchantAutoWatchStatus = "Auto-watch requires a Base58 address (or paste tx signature).",
+                )
+            }
+            return
+        }
+
+        val watchedInvoiceId = invoice.invoiceId
+        _state.update {
+            it.copy(
+                merchantAutoWatchActive = true,
+                merchantAutoWatchStatus = "Listening on-chain…",
+            )
+        }
+
+        merchantWatchJob = scope.launch {
+            for (attempt in 1..MAX_MERCHANT_WATCH_ATTEMPTS) {
+                if (attempt > 1 || !immediateFirstPoll) {
+                    delay(MERCHANT_WATCH_POLL_INTERVAL_MS)
+                }
+
+                val current = _state.value.invoice
+                if (current == null ||
+                    current.invoiceId != watchedInvoiceId ||
+                    current.cluster != cluster ||
+                    wallet.cluster.value != cluster ||
+                    _state.value.activeMode != TapSettleMode.MERCHANT ||
+                    current.stage != PaymentStage.CREATED
+                ) {
+                    return@launch
+                }
+
+                val expectedMint = current.quote?.outputMint ?: cluster.usdcMint
+                val minExpectedAtomic = current.expectedSettlementAtomic
+                val result = try {
+                    api.findIncomingPayment(
+                        FindPaymentRequestDto(
+                            merchantPubkey = merchantPubkey,
+                            expectedMint = expectedMint,
+                            minExpectedAtomic = minExpectedAtomic,
+                            invoiceId = watchedInvoiceId,
+                            createdAfterEpochSec = current.createdAtEpochSec,
+                            cluster = cluster.proxyCluster,
+                        ),
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _state.update { state ->
+                        if (state.invoice?.invoiceId == watchedInvoiceId && state.invoice.cluster == cluster) {
+                            state.copy(merchantAutoWatchStatus = "Listening on-chain… (retrying)")
+                        } else {
+                            state
+                        }
+                    }
+                    continue
+                }
+
+                val latest = _state.value.invoice
+                if (latest == null ||
+                    latest.invoiceId != watchedInvoiceId ||
+                    latest.cluster != cluster ||
+                    wallet.cluster.value != cluster ||
+                    _state.value.activeMode != TapSettleMode.MERCHANT ||
+                    latest.stage != PaymentStage.CREATED
+                ) {
+                    return@launch
+                }
+
+                val sig = result.signature
+                val receipt = result.receipt
+                if (result.found && !sig.isNullOrBlank() && receipt != null) {
+                    if (receipt.status == VerifyReceiptStatus.REPLAYED) {
+                        val details = buildList {
+                            receipt.claimedInvoiceId?.takeIf { it.isNotBlank() }?.let { add("Invoice: $it") }
+                            receipt.reason?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }.joinToString(" • ")
+                        val banner = if (details.isNotBlank()) {
+                            "Replay Blocked: this transaction was already used for another invoice. Do not release goods. ($details)"
+                        } else {
+                            "Replay Blocked: this transaction was already used for another invoice. Do not release goods."
+                        }
+                        val submitted = TapSettleStateMachine.transition(latest, PaymentStage.SUBMITTED).copy(
+                            signature = sig,
+                            explorerUrl = receipt.explorerUrl.ifBlank { cluster.explorerTxUrl(sig) },
+                        )
+                        val failed = TapSettleStateMachine.transition(submitted, PaymentStage.FAILED).copy(
+                            verifyResult = receipt,
+                            statusMessage = banner,
+                        )
+                        _state.update {
+                            it.copy(
+                                invoice = failed,
+                                merchantAutoWatchActive = false,
+                                merchantAutoWatchStatus = null,
+                            )
+                        }
+                        if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = false)
+                        return@launch
+                    }
+
+                    if (TapSettleStateMachine.canMarkPaid(receipt, minExpectedAtomic)) {
+                        val submitted = TapSettleStateMachine.transition(latest, PaymentStage.SUBMITTED).copy(
+                            signature = sig,
+                            explorerUrl = receipt.explorerUrl.ifBlank { cluster.explorerTxUrl(sig) },
+                        )
+                        val confirmed = TapSettleStateMachine.transition(submitted, PaymentStage.CONFIRMED)
+                        val paid = TapSettleStateMachine.transition(confirmed, PaymentStage.PAID).copy(
+                            verifyResult = receipt,
+                            explorerUrl = receipt.explorerUrl.ifBlank { cluster.explorerTxUrl(sig) },
+                            statusMessage = buildPaidMessage(expectedMint, receipt.receivedAtomic),
+                        )
+                        NdefInvoiceStore.clear()
+                        _state.update {
+                            it.copy(
+                                invoice = paid,
+                                nfcBroadcastActive = false,
+                                merchantAutoWatchActive = false,
+                                merchantAutoWatchStatus = "Payment detected & verified on-chain",
+                            )
+                        }
+                        persistPaidInvoice(
+                            paid = paid,
+                            cluster = cluster,
+                            expectedMint = expectedMint,
+                            receivedAtomic = receipt.receivedAtomic,
+                            slot = receipt.slot,
+                        )
+                        announcePaidSoundbox(paid, expectedMint, receipt.receivedAtomic)
+                        return@launch
+                    } else if (receipt.status == VerifyReceiptStatus.UNDERPAID) {
+                        _state.update {
+                            it.copy(merchantAutoWatchStatus = "Incoming tx underpaid — still listening…")
+                        }
+                    }
+                } else {
+                    _state.update { state ->
+                        if (state.invoice?.invoiceId == watchedInvoiceId &&
+                            state.invoice.cluster == cluster &&
+                            state.merchantAutoWatchActive
+                        ) {
+                            state.copy(merchantAutoWatchStatus = "Listening on-chain…")
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }
+
+            _state.update { state ->
+                if (state.invoice?.invoiceId == watchedInvoiceId && state.invoice.cluster == cluster) {
+                    state.copy(
+                        merchantAutoWatchActive = false,
+                        merchantAutoWatchStatus = "Auto-watch paused after timeout — tap Resume",
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    private fun announcePaidSoundbox(
+        paid: TapSettleInvoice,
+        expectedMint: String,
+        receivedAtomic: String,
+    ) {
+        if (!_state.value.soundboxEnabled) return
+        val receivedStr = if (expectedMint == SolanaPda.SOL_MINT_BASE58) {
+            "+${TapSettleStateMachine.formatRawTokenAmount(receivedAtomic, 9)} SOL"
+        } else {
+            "+${TapSettleStateMachine.formatRawTokenAmount(receivedAtomic, TapSettleStateMachine.USDC_DECIMALS)} USDC"
+        }
+        soundbox?.announcePaid(
+            fiatDisplay = paid.fiatDisplay,
+            receivedDisplay = receivedStr,
+            merchantLabel = paid.merchantLabel,
+            itemNote = paid.itemNote,
+        )
+    }
+
     private suspend fun verifyOnce(
         cluster: ClusterConfig,
         signature: String,
         merchantPubkey: String,
         expectedMint: String,
         minExpectedAtomic: String,
+        invoiceId: String? = null,
+        createdAfterEpochSec: Long? = null,
     ): VerifyReceiptResponseDto {
         return try {
             api.verifyReceipt(
@@ -1411,6 +1784,8 @@ class TapSettleController(
                     expectedMint = expectedMint,
                     minExpectedAtomic = minExpectedAtomic,
                     cluster = cluster.proxyCluster,
+                    invoiceId = invoiceId,
+                    createdAfterEpochSec = createdAfterEpochSec,
                 ),
             )
         } catch (e: SolVeltApiException) {
@@ -1460,31 +1835,61 @@ class TapSettleController(
                 .toDoubleOrNull()
                 ?: (paid.targetUsdcDisplay.toDoubleOrNull() ?: 0.0)
         }
-        store.recordVerifiedPayment(
-            VerifiedReceiptRecord(
-                invoiceId = paid.invoiceId,
-                cluster = cluster.proxyCluster,
-                fiatDisplay = paid.fiatDisplay.orEmpty(),
-                subtotalFiatDisplay = paid.subtotalFiatDisplay.orEmpty(),
-                taxLabel = paid.taxLabel,
-                taxRateBps = paid.taxRateBps,
-                taxFiatDisplay = paid.taxFiatDisplay.orEmpty(),
-                receivedDisplay = formattedReceived,
-                receivedUsdcEquivalent = usdcEquiv,
-                settlementSymbol = if (isSol) "SOL" else "USDC",
-                receivedAtomic = receivedAtomic,
-                merchantLabel = paid.merchantLabel,
-                merchantPubkey = merchantPubkey,
-                signature = paid.signature.orEmpty(),
-                explorerUrl = paid.explorerUrl ?: cluster.explorerTxUrl(paid.signature.orEmpty()),
-                slot = slot,
-                tipPercent = paid.tipPercent,
-                splitCount = paid.splitCount,
-                itemNote = paid.itemNote,
-                verifiedAtEpochMs = System.currentTimeMillis(),
-                merchantProfile = paid.merchantProfile,
-            ),
+        val record = VerifiedReceiptRecord(
+            invoiceId = paid.invoiceId,
+            cluster = cluster.proxyCluster,
+            fiatDisplay = paid.fiatDisplay.orEmpty(),
+            subtotalFiatDisplay = paid.subtotalFiatDisplay.orEmpty(),
+            taxLabel = paid.taxLabel,
+            taxRateBps = paid.taxRateBps,
+            taxFiatDisplay = paid.taxFiatDisplay.orEmpty(),
+            receivedDisplay = formattedReceived,
+            receivedUsdcEquivalent = usdcEquiv,
+            settlementSymbol = if (isSol) "SOL" else "USDC",
+            receivedAtomic = receivedAtomic,
+            merchantLabel = paid.merchantLabel,
+            merchantPubkey = merchantPubkey,
+            signature = paid.signature.orEmpty(),
+            explorerUrl = paid.explorerUrl ?: cluster.explorerTxUrl(paid.signature.orEmpty()),
+            slot = slot,
+            tipPercent = paid.tipPercent,
+            splitCount = paid.splitCount,
+            itemNote = paid.itemNote,
+            verifiedAtEpochMs = System.currentTimeMillis(),
+            merchantProfile = paid.merchantProfile,
         )
+        store.recordVerifiedPayment(record)
+        refreshReceiptSummaryFromStore(store)
+
+        val token = accountState?.value?.authToken?.takeIf { it.isNotBlank() }
+        if (token != null && record.signature.isNotBlank()) {
+            scope.launch {
+                runCatching { api.saveCloudReceipt(token, record.toCloudReceiptDto()) }
+            }
+        }
+    }
+
+    private fun syncCloudReceipts(token: String) {
+        val store = receiptStore ?: return
+        cloudSyncJob?.cancel()
+        cloudSyncJob = scope.launch {
+            _state.update { it.copy(cloudReceiptsSyncing = true) }
+            try {
+                val res = api.fetchCloudReceipts(token)
+                val remoteRecords = res.receipts.map { it.toVerifiedReceiptRecord() }
+                store.mergeRemoteReceipts(remoteRecords)
+                refreshReceiptSummaryFromStore(store)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Cloud sync is best-effort; keep local ledger intact when offline.
+            } finally {
+                _state.update { it.copy(cloudReceiptsSyncing = false) }
+            }
+        }
+    }
+
+    private fun refreshReceiptSummaryFromStore(store: TapSettleReceiptStore) {
         val summary = store.todayVerifiedSummary()
         _state.update {
             it.copy(
@@ -1493,6 +1898,60 @@ class TapSettleController(
                 todayVerifiedUsdcTotal = summary.totalUsdcEquivalent,
             )
         }
+    }
+
+    private fun VerifiedReceiptRecord.toCloudReceiptDto(): CloudReceiptDto = CloudReceiptDto(
+        invoiceId = invoiceId,
+        cluster = cluster,
+        fiatDisplay = fiatDisplay,
+        subtotalFiatDisplay = subtotalFiatDisplay,
+        taxLabel = taxLabel,
+        taxRateBps = taxRateBps,
+        taxFiatDisplay = taxFiatDisplay,
+        receivedDisplay = receivedDisplay,
+        receivedUsdcEquivalent = receivedUsdcEquivalent,
+        settlementSymbol = settlementSymbol,
+        receivedAtomic = receivedAtomic,
+        merchantLabel = merchantLabel,
+        merchantPubkey = merchantPubkey,
+        signature = signature,
+        explorerUrl = explorerUrl,
+        slot = slot,
+        tipPercent = tipPercent,
+        splitCount = splitCount,
+        itemNote = itemNote,
+        verifiedAtEpochMs = verifiedAtEpochMs,
+    )
+
+    private fun CloudReceiptDto.toVerifiedReceiptRecord(): VerifiedReceiptRecord {
+        val clusterCfg = if (cluster.startsWith("mainnet", ignoreCase = true)) {
+            ClusterConfig.MAINNET
+        } else {
+            ClusterConfig.DEVNET
+        }
+        return VerifiedReceiptRecord(
+            invoiceId = invoiceId,
+            cluster = cluster,
+            fiatDisplay = fiatDisplay,
+            subtotalFiatDisplay = subtotalFiatDisplay,
+            taxLabel = taxLabel,
+            taxRateBps = taxRateBps,
+            taxFiatDisplay = taxFiatDisplay,
+            receivedDisplay = receivedDisplay,
+            receivedUsdcEquivalent = receivedUsdcEquivalent,
+            settlementSymbol = settlementSymbol,
+            receivedAtomic = receivedAtomic,
+            merchantLabel = merchantLabel,
+            merchantPubkey = merchantPubkey,
+            signature = signature,
+            explorerUrl = explorerUrl.ifBlank { clusterCfg.explorerTxUrl(signature) },
+            slot = slot,
+            tipPercent = tipPercent,
+            splitCount = splitCount,
+            itemNote = itemNote,
+            verifiedAtEpochMs = verifiedAtEpochMs,
+            merchantProfile = null,
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -1731,6 +2190,7 @@ class TapSettleController(
                         requestId = quote.requestId,
                         routeMode = RouteMode.JUP_V2_EXACT_IN,
                         cluster = ClusterConfig.MAINNET.proxyCluster,
+                        lastValidBlockHeight = quote.lastValidBlockHeight,
                     ),
                 )
                 val asset = _state.value.treasurySweep.assets.firstOrNull { it.mint == outputMint }
@@ -1788,6 +2248,7 @@ class TapSettleController(
                     ?: throw IllegalStateException("Enter a valid USDC amount (at least 0.01 USDC).")
                 val vaultAddr = resolveVaultRecipient(pubkey)
                 val sweepInvoiceId = "SWEEP-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
+                val sweepCreatedAtEpochSec = System.currentTimeMillis() / 1000L
 
                 val quote = try {
                     api.requestPosQuote(
@@ -1860,6 +2321,7 @@ class TapSettleController(
                             requestId = quote.requestId,
                             routeMode = RouteMode.USDC_DIRECT,
                             cluster = ClusterConfig.DEVNET.proxyCluster,
+                            lastValidBlockHeight = quote.lastValidBlockHeight,
                         ),
                     )
                 } catch (e: SolVeltApiException) {
@@ -1876,7 +2338,7 @@ class TapSettleController(
                     }
                 }
 
-                var verifiedDelta = usdcAtomic
+                var verifiedDelta: String? = null
                 for (attempt in 1..10) {
                     val verify = verifyOnce(
                         cluster = ClusterConfig.DEVNET,
@@ -1884,17 +2346,43 @@ class TapSettleController(
                         merchantPubkey = quote.merchantPubkey,
                         expectedMint = ClusterConfig.DEVNET.usdcMint,
                         minExpectedAtomic = usdcAtomic,
+                        invoiceId = sweepInvoiceId,
+                        createdAfterEpochSec = sweepCreatedAtEpochSec,
                     )
-                    if (verify.status == VerifyReceiptStatus.PAID) {
+                    if (verify.status == VerifyReceiptStatus.PAID &&
+                        TapSettleStateMachine.canMarkPaid(verify, usdcAtomic)
+                    ) {
                         verifiedDelta = verify.receivedAtomic
                         break
+                    } else if (verify.status == VerifyReceiptStatus.PAID) {
+                        throw IllegalStateException(
+                            "Vault sweep verification reported underpaid balance delta (${verify.receivedAtomic} < $usdcAtomic).",
+                        )
+                    } else if (verify.status == VerifyReceiptStatus.REPLAYED) {
+                        val details = listOfNotNull(
+                            verify.claimedInvoiceId?.takeIf { it.isNotBlank() }?.let { "Invoice: $it" },
+                            verify.reason?.takeIf { it.isNotBlank() },
+                        ).joinToString(" • ")
+                        val suffix = if (details.isNotBlank()) " ($details)" else ""
+                        if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = false)
+                        throw IllegalStateException(
+                            "Replay Blocked: this transaction was already used for another invoice. Do not release goods.$suffix",
+                        )
                     } else if (verify.status == VerifyReceiptStatus.FAILED || verify.status == VerifyReceiptStatus.UNDERPAID) {
                         throw IllegalStateException("Vault sweep verification reported ${verify.status.name}.")
                     }
                     if (attempt < 10) delay(1_600L)
                 }
 
-                val usdcStr = TapSettleStateMachine.formatRawTokenAmount(verifiedDelta, TapSettleStateMachine.USDC_DECIMALS)
+                val statusMsg = if (verifiedDelta != null) {
+                    val usdcStr = TapSettleStateMachine.formatRawTokenAmount(
+                        verifiedDelta,
+                        TapSettleStateMachine.USDC_DECIMALS,
+                    )
+                    "Verified Devnet Vault sweep: +$usdcStr USDC transferred on-chain."
+                } else {
+                    "Devnet Vault sweep submitted — awaiting on-chain finality. Inspect on Solana Explorer to confirm."
+                }
                 _state.update { state ->
                     state.copy(
                         treasurySweep = state.treasurySweep.copy(
@@ -1902,7 +2390,7 @@ class TapSettleController(
                             busyLabel = null,
                             signature = exec.signature,
                             explorerUrl = exec.explorerUrl.ifBlank { ClusterConfig.DEVNET.explorerTxUrl(exec.signature) },
-                            statusMessage = "Verified Devnet Vault sweep: +$usdcStr USDC transferred on-chain.",
+                            statusMessage = statusMsg,
                         ),
                     )
                 }
@@ -2033,6 +2521,8 @@ class TapSettleController(
     private companion object {
         const val VERIFY_POLL_INTERVAL_MS = 2_000L
         const val MAX_VERIFY_ATTEMPTS = 15
+        const val MERCHANT_WATCH_POLL_INTERVAL_MS = 3_500L
+        const val MAX_MERCHANT_WATCH_ATTEMPTS = 60
         const val PREFS_NAME = "solvelt_tapsettle_prefs"
         const val KEY_SOUNDBOX_ENABLED = "soundbox_enabled"
     }

@@ -174,23 +174,21 @@ class SolVeltWalletManager(
     }
 
     /**
-     * Switches cluster: forgets the local session, then builds a client for the new chain.
-     * The user must reconnect afterwards.
+     * Switches cluster while preserving the previous cluster's cached authorization.
+     * Restores any cached session for [target] without launching the wallet.
      */
     suspend fun selectCluster(target: ClusterConfig) = gate.withLock {
         if (target == _cluster.value) return@withLock
-        try {
-            client.disconnect()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "disconnect on switch failed", e)
-        }
+        observer?.cancel()
+        observer = null
         prefs.edit { putString(KEY_CLUSTER, target.name) }
         _cluster.value = target
         _state.value = WalletUiState.Disconnected
-        client = newClient(target)
-        observe(client)
+        val nextClient = newClient(target)
+        client = nextClient
+        observe(nextClient)
+        restoreSafely(nextClient, target)
+        restoreConnected()
     }
 
     /**

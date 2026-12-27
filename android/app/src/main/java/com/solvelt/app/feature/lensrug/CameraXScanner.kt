@@ -143,7 +143,7 @@ fun CameraXScanner(
         cameraError = if (granted) {
             null
         } else {
-            "Camera permission denied — use Paste Mint / URL or an instant preset below."
+            "Camera permission denied — use Paste Mint / URL or a popular token below."
         }
     }
 
@@ -202,7 +202,7 @@ fun CameraXScanner(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Scan any token QR, Solana mint, or DEX screen — or test an instant preset.",
+                        text = "Scan any token QR, Solana mint, or DEX screen — or pick a popular token.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -336,7 +336,7 @@ fun CameraXScanner(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Instant Forensic Presets",
+                    text = "Popular Tokens",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Medium,
@@ -344,7 +344,7 @@ fun CameraXScanner(
                 DemoPresetRow(
                     activeMint = activeMint,
                     onSelectPreset = { preset ->
-                        latestOnDetected(preset.mint, "Demo Preset · ${preset.symbol}")
+                        latestOnDetected(preset.mint, "Popular · ${preset.symbol}")
                     },
                 )
             }

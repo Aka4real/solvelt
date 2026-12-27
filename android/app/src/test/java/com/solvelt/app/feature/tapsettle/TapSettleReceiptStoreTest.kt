@@ -137,4 +137,56 @@ class TapSettleReceiptStoreTest {
         assertEquals("", rec.itemNote)
         assertNull(rec.merchantProfile)
     }
+
+    @Test
+    fun `mergeRemoteReceipts deduplicates by signature, keeps local merchantProfile when remote lacks it, sorts newest first, caps, and persists`() {
+        val backend = InMemoryReceiptPersistence()
+        val store = TapSettleReceiptStore(persistence = backend, maxEntries = 3)
+        val localProfile = MerchantInvoiceSnapshot(
+            businessName = "Local Roasters",
+            businessCategory = "Cafe",
+            taxRateBps = 750,
+            taxLabel = "VAT",
+        )
+        val remoteProfile = MerchantInvoiceSnapshot(
+            businessName = "Remote Roasters",
+            businessCategory = "Bakery",
+        )
+
+        store.recordVerifiedPayment(
+            sampleRecord("SV-OLD", "sig-old", usdc = 10.0, verifiedAtMs = 1_000L),
+        )
+        store.recordVerifiedPayment(
+            sampleRecord("SV-DUP", "sig-dup", usdc = 20.0, verifiedAtMs = 2_000L).copy(
+                merchantProfile = localProfile,
+                itemNote = "Local Espresso Note",
+            ),
+        )
+
+        store.mergeRemoteReceipts(
+            listOf(
+                sampleRecord("SV-BLANK", "   ", usdc = 99.0, verifiedAtMs = 9_999L),
+                sampleRecord("SV-DUP", "sig-dup", usdc = 20.0, verifiedAtMs = 2_500L).copy(
+                    merchantProfile = null,
+                    itemNote = "",
+                ),
+                sampleRecord("SV-NEW", "sig-new", usdc = 30.0, verifiedAtMs = 4_000L).copy(
+                    merchantProfile = remoteProfile,
+                ),
+                sampleRecord("SV-MID", "sig-mid", usdc = 15.0, verifiedAtMs = 3_000L),
+            ),
+        )
+
+        // Sorted newest-first and capped at 3 -> drops SV-OLD (1000L) and ignores blank signature
+        assertEquals(listOf("SV-NEW", "SV-MID", "SV-DUP"), store.records.value.map { it.invoiceId })
+        val mergedDup = store.records.value.first { it.signature == "sig-dup" }
+        assertEquals(localProfile, mergedDup.merchantProfile)
+        assertEquals("Local Espresso Note", mergedDup.itemNote)
+        val mergedNew = store.records.value.first { it.signature == "sig-new" }
+        assertEquals(remoteProfile, mergedNew.merchantProfile)
+
+        // Re-hydrating from persistence preserves exact merged result.
+        val restored = TapSettleReceiptStore(persistence = backend, maxEntries = 3)
+        assertEquals(store.records.value, restored.records.value)
+    }
 }
