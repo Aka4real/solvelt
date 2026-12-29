@@ -88,6 +88,7 @@ class TapSettleController(
             savedWalletsForCluster = initialAccount?.walletsForCluster(wallet.cluster.value).orEmpty(),
             catalogItems = catalogStore?.items(FiatCurrency.NGN, initialMerchant.businessCategory).orEmpty(),
             receiptHistory = receiptStore?.records?.value.orEmpty(),
+            sweepHistory = receiptStore?.sweeps?.value.orEmpty(),
             todayVerifiedCount = initialReceiptSummary?.count ?: 0,
             todayVerifiedUsdcTotal = initialReceiptSummary?.totalUsdcEquivalent ?: 0.0,
         ),
@@ -497,6 +498,7 @@ class TapSettleController(
         _state.update {
             it.copy(
                 receiptHistory = emptyList(),
+                sweepHistory = emptyList(),
                 todayVerifiedCount = 0,
                 todayVerifiedUsdcTotal = 0.0,
             )
@@ -2387,6 +2389,8 @@ class TapSettleController(
                     ?: throw IllegalStateException("Enter a valid USDC amount (at least 0.01 USDC).")
                 val outputMint = _state.value.treasurySweep.selectedMint
                 if (outputMint.isBlank()) throw IllegalStateException("Select a destination RWA asset.")
+                val sweepId = "SWEEP-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase()}"
+                val sweepCreatedAtEpochSec = System.currentTimeMillis() / 1000L
 
                 val quote = api.requestQuickBuyQuote(
                     QuickBuyQuoteRequestDto(
@@ -2433,16 +2437,112 @@ class TapSettleController(
                         lastValidBlockHeight = quote.lastValidBlockHeight,
                     ),
                 )
+                _state.update { state ->
+                    state.copy(treasurySweep = state.treasurySweep.copy(busyLabel = "Verifying on-chain balance delta…"))
+                }
+
                 val asset = _state.value.treasurySweep.assets.firstOrNull { it.mint == outputMint }
-                val minOut = TapSettleStateMachine.formatRawTokenAmount(quote.minOutAtomic, asset?.decimals ?: 6)
+                val isSolOutput = outputMint == SolanaPda.SOL_MINT_BASE58
+                val outDecimals = asset?.decimals ?: if (isSolOutput) 9 else 6
+                val outSymbol = asset?.symbol?.ifBlank { null } ?: if (isSolOutput) "SOL" else outputMint.take(4)
+
+                var verifiedDelta: String? = null
+                var verifiedSlot: Long? = null
+                var verificationNote = ""
+                for (attempt in 1..10) {
+                    val verify = verifyOnce(
+                        cluster = ClusterConfig.MAINNET,
+                        signature = exec.signature,
+                        merchantPubkey = pubkey,
+                        expectedMint = outputMint,
+                        minExpectedAtomic = quote.minOutAtomic,
+                        invoiceId = sweepId,
+                        createdAfterEpochSec = sweepCreatedAtEpochSec,
+                    )
+                    if (verify.status == VerifyReceiptStatus.PAID &&
+                        TapSettleStateMachine.canMarkPaid(verify, quote.minOutAtomic)
+                    ) {
+                        verifiedDelta = verify.receivedAtomic
+                        verifiedSlot = verify.slot
+                        break
+                    } else if (verify.status == VerifyReceiptStatus.UNDERPAID && isSolOutput) {
+                        // Self-swaps deduct Solana tx/priority fee from postBalances on native SOL output.
+                        val received = verify.receivedAtomic.toBigIntegerOrNull()
+                        val minOut = quote.minOutAtomic.toBigIntegerOrNull()
+                        if (received != null &&
+                            minOut != null &&
+                            received > BigInteger.ZERO &&
+                            (minOut - received) <= BigInteger.valueOf(5_000_000L)
+                        ) {
+                            verifiedDelta = verify.receivedAtomic
+                            verifiedSlot = verify.slot
+                            verificationNote = "Net of Solana network fee"
+                            break
+                        }
+                        throw IllegalStateException(
+                            "Treasury sweep verification reported underpaid balance delta (${verify.receivedAtomic} < ${quote.minOutAtomic}).",
+                        )
+                    } else if (verify.status == VerifyReceiptStatus.PAID ||
+                        verify.status == VerifyReceiptStatus.UNDERPAID
+                    ) {
+                        throw IllegalStateException(
+                            "Treasury sweep verification reported underpaid balance delta (${verify.receivedAtomic} < ${quote.minOutAtomic}).",
+                        )
+                    } else if (verify.status == VerifyReceiptStatus.REPLAYED) {
+                        val details = listOfNotNull(
+                            verify.claimedInvoiceId?.takeIf { it.isNotBlank() }?.let { "Invoice: $it" },
+                            verify.reason?.takeIf { it.isNotBlank() },
+                        ).joinToString(" • ")
+                        val suffix = if (details.isNotBlank()) " ($details)" else ""
+                        if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = false)
+                        throw IllegalStateException(
+                            "Replay Blocked: this transaction was already used for another invoice. Do not release goods.$suffix",
+                        )
+                    } else if (verify.status == VerifyReceiptStatus.FAILED) {
+                        throw IllegalStateException("Treasury sweep failed on-chain (meta.err != null).")
+                    }
+                    if (attempt < 10) delay(1_600L)
+                }
+
+                val explorerUrl = exec.explorerUrl.ifBlank { ClusterConfig.MAINNET.explorerTxUrl(exec.signature) }
+                val minOutStr = TapSettleStateMachine.formatRawTokenAmount(quote.minOutAtomic, outDecimals)
+                val statusMsg = if (verifiedDelta != null) {
+                    val verifiedOutStr = TapSettleStateMachine.formatRawTokenAmount(verifiedDelta, outDecimals)
+                    val inUsdcStr = TapSettleStateMachine.formatRawTokenAmount(usdcAtomic, TapSettleStateMachine.USDC_DECIMALS)
+                    persistVerifiedSweep(
+                        VerifiedTreasurySweepRecord(
+                            sweepId = sweepId,
+                            cluster = ClusterConfig.MAINNET.proxyCluster,
+                            provider = "Jupiter V2 (${quote.router?.ifBlank { "metis" } ?: "metis"})",
+                            providerFeeBps = 0,
+                            inputMint = ClusterConfig.MAINNET.usdcMint,
+                            inputDisplay = "$inUsdcStr USDC",
+                            inputAtomic = usdcAtomic,
+                            outputSymbol = outSymbol,
+                            outputMint = outputMint,
+                            minExpectedOutDisplay = "$minOutStr $outSymbol",
+                            verifiedReceivedDisplay = "+$verifiedOutStr $outSymbol",
+                            verifiedReceivedAtomic = verifiedDelta,
+                            recipientPubkey = pubkey,
+                            signature = exec.signature,
+                            explorerUrl = explorerUrl,
+                            slot = verifiedSlot,
+                            verifiedAtEpochMs = System.currentTimeMillis(),
+                            note = verificationNote,
+                        ),
+                    )
+                    "Verified treasury sweep: +$verifiedOutStr $outSymbol received on-chain via Jupiter V2."
+                } else {
+                    "Treasury sweep submitted (min $minOutStr $outSymbol via Jupiter V2) — awaiting on-chain finality."
+                }
                 _state.update { state ->
                     state.copy(
                         treasurySweep = state.treasurySweep.copy(
                             isBusy = false,
                             busyLabel = null,
                             signature = exec.signature,
-                            explorerUrl = exec.explorerUrl.ifBlank { ClusterConfig.MAINNET.explorerTxUrl(exec.signature) },
-                            statusMessage = "Treasury sweep submitted: min $minOut ${asset?.symbol ?: ""} via Jupiter V2.",
+                            explorerUrl = explorerUrl,
+                            statusMessage = statusMsg,
                         ),
                     )
                 }
@@ -2579,6 +2679,7 @@ class TapSettleController(
                 }
 
                 var verifiedDelta: String? = null
+                var verifiedSlot: Long? = null
                 for (attempt in 1..10) {
                     val verify = verifyOnce(
                         cluster = ClusterConfig.DEVNET,
@@ -2593,6 +2694,7 @@ class TapSettleController(
                         TapSettleStateMachine.canMarkPaid(verify, usdcAtomic)
                     ) {
                         verifiedDelta = verify.receivedAtomic
+                        verifiedSlot = verify.slot
                         break
                     } else if (verify.status == VerifyReceiptStatus.PAID) {
                         throw IllegalStateException(
@@ -2614,10 +2716,37 @@ class TapSettleController(
                     if (attempt < 10) delay(1_600L)
                 }
 
+                val explorerUrl = exec.explorerUrl.ifBlank { ClusterConfig.DEVNET.explorerTxUrl(exec.signature) }
                 val statusMsg = if (verifiedDelta != null) {
                     val usdcStr = TapSettleStateMachine.formatRawTokenAmount(
                         verifiedDelta,
                         TapSettleStateMachine.USDC_DECIMALS,
+                    )
+                    val inUsdcStr = TapSettleStateMachine.formatRawTokenAmount(
+                        usdcAtomic,
+                        TapSettleStateMachine.USDC_DECIMALS,
+                    )
+                    persistVerifiedSweep(
+                        VerifiedTreasurySweepRecord(
+                            sweepId = sweepInvoiceId,
+                            cluster = ClusterConfig.DEVNET.proxyCluster,
+                            provider = "Direct SPL USDC",
+                            providerFeeBps = 0,
+                            inputMint = ClusterConfig.DEVNET.usdcMint,
+                            inputDisplay = "$inUsdcStr USDC",
+                            inputAtomic = usdcAtomic,
+                            outputSymbol = "USDC",
+                            outputMint = ClusterConfig.DEVNET.usdcMint,
+                            minExpectedOutDisplay = "$inUsdcStr USDC",
+                            verifiedReceivedDisplay = "+$usdcStr USDC",
+                            verifiedReceivedAtomic = verifiedDelta,
+                            recipientPubkey = quote.merchantPubkey,
+                            signature = exec.signature,
+                            explorerUrl = explorerUrl,
+                            slot = verifiedSlot,
+                            verifiedAtEpochMs = System.currentTimeMillis(),
+                            note = "Devnet Vault transfer",
+                        ),
                     )
                     "Verified Devnet Vault sweep: +$usdcStr USDC transferred on-chain."
                 } else {
@@ -2629,7 +2758,7 @@ class TapSettleController(
                             isBusy = false,
                             busyLabel = null,
                             signature = exec.signature,
-                            explorerUrl = exec.explorerUrl.ifBlank { ClusterConfig.DEVNET.explorerTxUrl(exec.signature) },
+                            explorerUrl = explorerUrl,
                             statusMessage = statusMsg,
                         ),
                     )
@@ -2646,6 +2775,19 @@ class TapSettleController(
                         ),
                     )
                 }
+            }
+        }
+    }
+
+    private fun persistVerifiedSweep(record: VerifiedTreasurySweepRecord) {
+        val store = receiptStore
+        if (store != null) {
+            store.recordVerifiedSweep(record)
+            _state.update { it.copy(sweepHistory = store.sweeps.value) }
+        } else {
+            _state.update { state ->
+                val filtered = state.sweepHistory.filterNot { it.signature == record.signature }
+                state.copy(sweepHistory = listOf(record) + filtered)
             }
         }
     }

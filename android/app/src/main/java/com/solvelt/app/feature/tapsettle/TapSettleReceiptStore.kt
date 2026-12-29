@@ -35,6 +35,29 @@ data class VerifiedReceiptRecord(
     val merchantProfile: MerchantInvoiceSnapshot? = null,
 )
 
+@Serializable
+data class VerifiedTreasurySweepRecord(
+    val sweepId: String,
+    val cluster: String,
+    val provider: String,
+    val providerFeeBps: Int = 0,
+    val inputSymbol: String = "USDC",
+    val inputMint: String,
+    val inputDisplay: String,
+    val inputAtomic: String,
+    val outputSymbol: String,
+    val outputMint: String,
+    val minExpectedOutDisplay: String,
+    val verifiedReceivedDisplay: String,
+    val verifiedReceivedAtomic: String,
+    val recipientPubkey: String,
+    val signature: String,
+    val explorerUrl: String,
+    val slot: Long? = null,
+    val verifiedAtEpochMs: Long,
+    val note: String = "",
+)
+
 data class TodayVerifiedSummary(
     val count: Int = 0,
     val totalUsdcEquivalent: Double = 0.0,
@@ -43,13 +66,23 @@ data class TodayVerifiedSummary(
 interface ReceiptPersistence {
     fun loadRaw(): String?
     fun saveRaw(serialized: String)
+    fun loadSweepsRaw(): String? = null
+    fun saveSweepsRaw(serialized: String) {}
 }
 
-class InMemoryReceiptPersistence(initialRaw: String? = null) : ReceiptPersistence {
+class InMemoryReceiptPersistence(
+    initialRaw: String? = null,
+    initialSweepsRaw: String? = null,
+) : ReceiptPersistence {
     private var payload: String? = initialRaw
+    private var sweepsPayload: String? = initialSweepsRaw
     override fun loadRaw(): String? = payload
     override fun saveRaw(serialized: String) {
         payload = serialized
+    }
+    override fun loadSweepsRaw(): String? = sweepsPayload
+    override fun saveSweepsRaw(serialized: String) {
+        sweepsPayload = serialized
     }
 }
 
@@ -62,9 +95,16 @@ class SharedPrefsReceiptPersistence(context: Context) : ReceiptPersistence {
         prefs.edit().putString(KEY_RECORDS, serialized).apply()
     }
 
+    override fun loadSweepsRaw(): String? = prefs.getString(KEY_SWEEPS, null)
+
+    override fun saveSweepsRaw(serialized: String) {
+        prefs.edit().putString(KEY_SWEEPS, serialized).apply()
+    }
+
     private companion object {
         const val PREFS_NAME = "solvelt_tapsettle_receipts"
         const val KEY_RECORDS = "verified_receipts_v1"
+        const val KEY_SWEEPS = "verified_sweeps_v1"
     }
 }
 
@@ -82,6 +122,9 @@ class TapSettleReceiptStore(
     private val _records = MutableStateFlow(readInitial())
     val records: StateFlow<List<VerifiedReceiptRecord>> = _records.asStateFlow()
 
+    private val _sweeps = MutableStateFlow(readInitialSweeps())
+    val sweeps: StateFlow<List<VerifiedTreasurySweepRecord>> = _sweeps.asStateFlow()
+
     fun recordVerifiedPayment(record: VerifiedReceiptRecord) {
         if (record.signature.isBlank()) return
         val filtered = _records.value.filterNot {
@@ -91,6 +134,14 @@ class TapSettleReceiptStore(
         val next = (listOf(record) + filtered).take(maxEntries.coerceAtLeast(1))
         _records.value = next
         runCatching { persistence.saveRaw(json.encodeToString(next)) }
+    }
+
+    fun recordVerifiedSweep(record: VerifiedTreasurySweepRecord) {
+        if (record.signature.isBlank()) return
+        val filtered = _sweeps.value.filterNot { it.signature == record.signature }
+        val next = (listOf(record) + filtered).take(maxEntries.coerceAtLeast(1))
+        _sweeps.value = next
+        runCatching { persistence.saveSweepsRaw(json.encodeToString(next)) }
     }
 
     fun mergeRemoteReceipts(remote: List<VerifiedReceiptRecord>) {
@@ -127,7 +178,9 @@ class TapSettleReceiptStore(
 
     fun clearAll() {
         _records.value = emptyList()
+        _sweeps.value = emptyList()
         runCatching { persistence.saveRaw("[]") }
+        runCatching { persistence.saveSweepsRaw("[]") }
     }
 
     fun todayVerifiedSummary(
@@ -139,6 +192,13 @@ class TapSettleReceiptStore(
         val raw = persistence.loadRaw()?.takeIf { it.isNotBlank() } ?: return emptyList()
         return runCatching {
             json.decodeFromString<List<VerifiedReceiptRecord>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun readInitialSweeps(): List<VerifiedTreasurySweepRecord> {
+        val raw = persistence.loadSweepsRaw()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return runCatching {
+            json.decodeFromString<List<VerifiedTreasurySweepRecord>>(raw)
         }.getOrDefault(emptyList())
     }
 

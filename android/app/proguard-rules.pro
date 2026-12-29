@@ -100,3 +100,12 @@
     kotlinx.serialization.KSerializer serializer();
 }
 -keep class com.solvelt.app.feature.tapsettle.VerifiedReceiptRecord$$serializer { *; }
+-keepnames class com.solvelt.app.feature.tapsettle.VerifiedTreasurySweepRecord
+-keepclassmembers class com.solvelt.app.feature.tapsettle.VerifiedTreasurySweepRecord {
+    <fields>;
+    <methods>;
+}
+-keepclassmembers class com.solvelt.app.feature.tapsettle.VerifiedTreasurySweepRecord$Companion {
+    kotlinx.serialization.KSerializer serializer();
+}
+-keep class com.solvelt.app.feature.tapsettle.VerifiedTreasurySweepRecord$$serializer { *; }

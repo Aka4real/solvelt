@@ -177,6 +177,7 @@ data class TapSettleUiState(
     val cartQuantities: Map<String, Int> = emptyMap(),
     val treasurySweep: TreasurySweepUiState = TreasurySweepUiState(),
     val receiptHistory: List<VerifiedReceiptRecord> = emptyList(),
+    val sweepHistory: List<VerifiedTreasurySweepRecord> = emptyList(),
     val todayVerifiedCount: Int = 0,
     val todayVerifiedUsdcTotal: Double = 0.0,
     val hideBuyerBalances: Boolean = false,

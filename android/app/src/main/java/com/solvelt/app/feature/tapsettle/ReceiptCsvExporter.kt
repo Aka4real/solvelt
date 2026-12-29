@@ -38,6 +38,27 @@ object ReceiptCsvExporter {
         "Explorer URL",
     ).joinToString(",")
 
+    private val SWEEP_HEADER = listOf(
+        "Sweep ID",
+        "Verified At UTC",
+        "Cluster",
+        "Provider",
+        "Provider Fee Bps",
+        "Input Amount",
+        "Input Atomic",
+        "Input Symbol",
+        "Output Symbol",
+        "Output Mint",
+        "Min Expected Out",
+        "Verified Received",
+        "Verified Received Atomic",
+        "Recipient Pubkey",
+        "Confirmed Slot",
+        "Tx Signature",
+        "Explorer URL",
+        "Note",
+    ).joinToString(",")
+
     fun escapeCsvCell(raw: String): String {
         val normalized = raw.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ')
         val needsQuotes = normalized.contains(',') ||
@@ -57,11 +78,14 @@ object ReceiptCsvExporter {
         }
     }
 
-    fun buildCsv(records: List<VerifiedReceiptRecord>): String {
+    fun buildCsv(
+        records: List<VerifiedReceiptRecord>,
+        sweeps: List<VerifiedTreasurySweepRecord> = emptyList(),
+    ): String {
         val utcFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
-        val sb = StringBuilder(HEADER.length + records.size * 180)
+        val sb = StringBuilder(HEADER.length + records.size * 180 + sweeps.size * 200)
         sb.append(HEADER).append('\n')
         records.forEach { rec ->
             val merchantName = rec.merchantProfile?.businessName?.takeIf { it.isNotBlank() }
@@ -89,15 +113,46 @@ object ReceiptCsvExporter {
             )
             sb.append(cols.joinToString(",") { escapeCsvCell(it) }).append('\n')
         }
+        if (sweeps.isNotEmpty()) {
+            sb.append('\n')
+            sb.append("Treasury Sweeps").append('\n')
+            sb.append(SWEEP_HEADER).append('\n')
+            sweeps.forEach { sweep ->
+                val cols = listOf(
+                    sweep.sweepId,
+                    utcFormat.format(Date(sweep.verifiedAtEpochMs)),
+                    sweep.cluster,
+                    sweep.provider,
+                    sweep.providerFeeBps.toString(),
+                    sweep.inputDisplay,
+                    sweep.inputAtomic,
+                    sweep.inputSymbol,
+                    sweep.outputSymbol,
+                    sweep.outputMint,
+                    sweep.minExpectedOutDisplay,
+                    sweep.verifiedReceivedDisplay,
+                    sweep.verifiedReceivedAtomic,
+                    sweep.recipientPubkey,
+                    sweep.slot?.toString().orEmpty(),
+                    sweep.signature,
+                    sweep.explorerUrl,
+                    sweep.note,
+                )
+                sb.append(cols.joinToString(",") { escapeCsvCell(it) }).append('\n')
+            }
+        }
         return sb.toString()
     }
 
     suspend fun exportAndShareCsv(
         context: Context,
         records: List<VerifiedReceiptRecord>,
+        sweeps: List<VerifiedTreasurySweepRecord> = emptyList(),
     ): Result<Unit> = runCatching {
-        require(records.isNotEmpty()) { "No verified receipts available to export." }
-        val csvContent = buildCsv(records)
+        require(records.isNotEmpty() || sweeps.isNotEmpty()) {
+            "No verified receipts or treasury sweeps available to export."
+        }
+        val csvContent = buildCsv(records, sweeps)
         val outFile = withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -110,11 +165,21 @@ object ReceiptCsvExporter {
             "${context.packageName}.fileprovider",
             outFile,
         )
+        val subject = if (sweeps.isNotEmpty()) {
+            "SolVelt Verified Shift Ledger (${records.size} receipts, ${sweeps.size} sweeps)"
+        } else {
+            "SolVelt Verified Shift Ledger (${records.size} receipts)"
+        }
+        val bodyText = if (sweeps.isNotEmpty()) {
+            "Verified on-chain TapSettle ledger (${records.size} customer settlements, ${sweeps.size} treasury sweeps)."
+        } else {
+            "Verified on-chain TapSettle ledger (${records.size} settlements)."
+        }
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/csv"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "SolVelt Verified Shift Ledger (${records.size} receipts)")
-            putExtra(Intent.EXTRA_TEXT, "Verified on-chain TapSettle ledger (${records.size} settlements).")
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, bodyText)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(sendIntent, "Export verified ledger CSV"))

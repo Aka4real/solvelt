@@ -189,4 +189,56 @@ class TapSettleReceiptStoreTest {
         val restored = TapSettleReceiptStore(persistence = backend, maxEntries = 3)
         assertEquals(store.records.value, restored.records.value)
     }
+
+    @Test
+    fun `persists verified treasury sweeps separately from customer receipts and today revenue summary`() {
+        val backend = InMemoryReceiptPersistence()
+        val store = TapSettleReceiptStore(persistence = backend, maxEntries = 2)
+        val nowMs = 1_797_120_000_000L
+
+        val sweep1 = VerifiedTreasurySweepRecord(
+            sweepId = "SWEEP-1",
+            cluster = "mainnet-beta",
+            provider = "Jupiter V2 (metis)",
+            providerFeeBps = 0,
+            inputMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            inputDisplay = "25 USDC",
+            inputAtomic = "25000000",
+            outputSymbol = "SOL",
+            outputMint = "So11111111111111111111111111111111111111112",
+            minExpectedOutDisplay = "0.41 SOL",
+            verifiedReceivedDisplay = "+0.4125 SOL",
+            verifiedReceivedAtomic = "412500000",
+            recipientPubkey = DEMO_MERCHANT_ADDRESS,
+            signature = "sig-sweep-1",
+            explorerUrl = "https://explorer.solana.com/tx/sig-sweep-1",
+            slot = 400_500L,
+            verifiedAtEpochMs = nowMs,
+            note = "Net of Solana network fee",
+        )
+        val sweep2 = sweep1.copy(sweepId = "SWEEP-2", signature = "sig-sweep-2", outputSymbol = "NVDAx")
+        val sweep3 = sweep1.copy(sweepId = "SWEEP-3", signature = "sig-sweep-3")
+
+        store.recordVerifiedSweep(sweep1)
+        store.recordVerifiedSweep(sweep2)
+        store.recordVerifiedSweep(sweep1.copy(sweepId = "SWEEP-1-RETRY")) // dedup moves to front
+        store.recordVerifiedSweep(sweep3)
+        store.recordVerifiedSweep(sweep1.copy(sweepId = "SWEEP-BLANK", signature = "   "))
+
+        assertEquals(listOf("SWEEP-3", "SWEEP-1-RETRY"), store.sweeps.value.map { it.sweepId })
+        assertTrue(store.records.value.isEmpty())
+        assertEquals(0, store.todayVerifiedSummary(nowEpochMs = nowMs, timeZone = TimeZone.getTimeZone("UTC")).count)
+        assertEquals(
+            0.0,
+            store.todayVerifiedSummary(nowEpochMs = nowMs, timeZone = TimeZone.getTimeZone("UTC")).totalUsdcEquivalent,
+            1e-6,
+        )
+
+        val restored = TapSettleReceiptStore(persistence = backend, maxEntries = 2)
+        assertEquals(store.sweeps.value, restored.sweeps.value)
+
+        restored.clearAll()
+        assertTrue(restored.sweeps.value.isEmpty())
+        assertTrue(restored.records.value.isEmpty())
+    }
 }

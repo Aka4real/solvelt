@@ -209,6 +209,7 @@ internal fun MerchantModeContent(
     if (showReceiptsSheet) {
         VerifiedReceiptsSheet(
             records = uiState.receiptHistory,
+            sweeps = uiState.sweepHistory,
             todayCount = uiState.todayVerifiedCount,
             todayUsdcTotal = uiState.todayVerifiedUsdcTotal,
             cloudReceiptsSyncing = uiState.cloudReceiptsSyncing,
@@ -2164,6 +2165,7 @@ private enum class LedgerClusterFilter(val label: String) {
 @Composable
 private fun VerifiedReceiptsSheet(
     records: List<VerifiedReceiptRecord>,
+    sweeps: List<VerifiedTreasurySweepRecord> = emptyList(),
     todayCount: Int,
     todayUsdcTotal: Double,
     cloudReceiptsSyncing: Boolean = false,
@@ -2198,13 +2200,31 @@ private fun VerifiedReceiptsSheet(
         }
     }
 
+    val filteredSweeps = remember(sweeps, searchQuery, clusterFilter) {
+        val q = searchQuery.trim()
+        sweeps.filter { sweep ->
+            val matchesCluster = when (clusterFilter) {
+                LedgerClusterFilter.ALL -> true
+                LedgerClusterFilter.MAINNET -> sweep.cluster.startsWith("mainnet", ignoreCase = true)
+                LedgerClusterFilter.DEVNET -> sweep.cluster.equals("devnet", ignoreCase = true)
+            }
+            if (!matchesCluster) return@filter false
+            if (q.isEmpty()) return@filter true
+            sweep.sweepId.contains(q, ignoreCase = true) ||
+                sweep.provider.contains(q, ignoreCase = true) ||
+                sweep.outputSymbol.contains(q, ignoreCase = true) ||
+                sweep.note.contains(q, ignoreCase = true) ||
+                sweep.signature.contains(q, ignoreCase = true)
+        }
+    }
+
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("Clear Device Ledger?") },
             text = {
                 Text(
-                    "Clears this device's ledger history. Cloud-synced receipts remain stored in your account.",
+                    "Clears this device's ledger history and sweep logs. Cloud-synced receipts remain stored in your account.",
                 )
             },
             confirmButton = {
@@ -2282,7 +2302,7 @@ private fun VerifiedReceiptsSheet(
                 }
             }
 
-            if (records.isNotEmpty()) {
+            if (records.isNotEmpty() || sweeps.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2290,8 +2310,10 @@ private fun VerifiedReceiptsSheet(
                     OutlinedButton(
                         onClick = {
                             scope.launch {
-                                val target = filteredRecords.ifEmpty { records }
-                                ReceiptCsvExporter.exportAndShareCsv(context, target)
+                                val hasAnyFiltered = filteredRecords.isNotEmpty() || filteredSweeps.isNotEmpty()
+                                val targetRecords = if (hasAnyFiltered) filteredRecords else records
+                                val targetSweeps = if (hasAnyFiltered) filteredSweeps else sweeps
+                                ReceiptCsvExporter.exportAndShareCsv(context, targetRecords, targetSweeps)
                                     .onFailure { err ->
                                         Toast.makeText(
                                             context,
@@ -2364,7 +2386,7 @@ private fun VerifiedReceiptsSheet(
                 }
             }
 
-            if (records.isEmpty()) {
+            if (records.isEmpty() && sweeps.isEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -2377,14 +2399,14 @@ private fun VerifiedReceiptsSheet(
                         color = cs.onSurfaceVariant,
                     )
                 }
-            } else if (filteredRecords.isEmpty()) {
+            } else if (filteredRecords.isEmpty() && filteredSweeps.isEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
                     color = cs.surfaceContainerLow,
                 ) {
                     Text(
-                        text = "No receipts match your search or cluster filter.",
+                        text = "No receipts or sweeps match your search or cluster filter.",
                         modifier = Modifier.padding(18.dp),
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant,
@@ -2486,6 +2508,105 @@ private fun VerifiedReceiptsSheet(
                                     ShareGlyph(tint = cs.onPrimary, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Share PNG", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (filteredSweeps.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = cs.outlineVariant.copy(alpha = 0.5f),
+                    )
+                    Text(
+                        text = "Treasury Sweeps (${filteredSweeps.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                    )
+                    filteredSweeps.forEach { sweep ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = cs.surfaceContainer,
+                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.55f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${sweep.sweepId} · ${sweep.inputDisplay} → ${sweep.outputSymbol}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val dateStr = remember(sweep.verifiedAtEpochMs) {
+                                            SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(sweep.verifiedAtEpochMs))
+                                        }
+                                        Text(
+                                            text = "$dateStr • ${sweep.cluster.uppercase()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = cs.secondaryContainer,
+                                    ) {
+                                        Text(
+                                            text = sweep.verifiedReceivedDisplay,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = cs.onSecondaryContainer,
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = cs.surfaceContainerHighest,
+                                    ) {
+                                        Text(
+                                            text = "${sweep.provider} · ${sweep.providerFeeBps} bps fee",
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    if (sweep.note.isNotBlank()) {
+                                        Text(
+                                            text = sweep.note,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = { uriHandler.openUri(sweep.explorerUrl) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                ) {
+                                    Text("Inspect Sweep on Explorer", maxLines = 1)
                                 }
                             }
                         }

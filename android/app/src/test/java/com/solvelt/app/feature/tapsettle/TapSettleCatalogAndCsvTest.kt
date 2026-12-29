@@ -120,4 +120,56 @@ class TapSettleCatalogAndCsvTest {
         assertTrue(lines[1].contains("\"2x Oat Latte, 1x Croissant\""))
         assertTrue(lines[1].contains(",VAT,7.5%,"))
     }
+
+    @Test
+    fun `ReceiptCsvExporter appends separate Treasury Sweeps reconciliation section when sweeps exist`() {
+        val records = listOf(
+            VerifiedReceiptRecord(
+                invoiceId = "SV-889",
+                cluster = "mainnet-beta",
+                receivedDisplay = "+25 USDC",
+                receivedUsdcEquivalent = 25.0,
+                settlementSymbol = "USDC",
+                receivedAtomic = "25000000",
+                merchantLabel = "Kopa Cafe",
+                merchantPubkey = DEMO_MERCHANT_ADDRESS,
+                signature = "5xSigReceipt",
+                explorerUrl = "https://explorer.solana.com/tx/5xSigReceipt",
+                verifiedAtEpochMs = 1_797_120_000_000L,
+            ),
+        )
+        val sweeps = listOf(
+            VerifiedTreasurySweepRecord(
+                sweepId = "SWEEP-77",
+                cluster = "mainnet-beta",
+                provider = "Jupiter V2 (metis)",
+                providerFeeBps = 0,
+                inputMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                inputDisplay = "25 USDC",
+                inputAtomic = "25000000",
+                outputSymbol = "SOL",
+                outputMint = "So11111111111111111111111111111111111111112",
+                minExpectedOutDisplay = "0.41 SOL",
+                verifiedReceivedDisplay = "+0.4137 SOL",
+                verifiedReceivedAtomic = "413700000",
+                recipientPubkey = DEMO_MERCHANT_ADDRESS,
+                signature = "5xSigSweep",
+                explorerUrl = "https://explorer.solana.com/tx/5xSigSweep",
+                slot = 400_555L,
+                verifiedAtEpochMs = 1_797_120_600_000L,
+                note = "Net of fee, shift close",
+            ),
+        )
+        val csv = ReceiptCsvExporter.buildCsv(records, sweeps)
+        val lines = csv.trimEnd('\n').lines()
+        assertEquals(6, lines.size)
+        assertTrue(lines[0].startsWith("Invoice,Verified At UTC,Cluster,Merchant"))
+        assertTrue(lines[1].startsWith("SV-889,2026-12-13 00:00:00,mainnet-beta"))
+        assertEquals("", lines[2])
+        assertEquals("Treasury Sweeps", lines[3])
+        assertTrue(lines[4].startsWith("Sweep ID,Verified At UTC,Cluster,Provider,Provider Fee Bps"))
+        assertTrue(lines[5].contains("SWEEP-77,2026-12-13 00:10:00,mainnet-beta,Jupiter V2 (metis),0,25 USDC,25000000,USDC,SOL"))
+        assertTrue(lines[5].contains("+0.4137 SOL,413700000"))
+        assertTrue(lines[5].endsWith("\"Net of fee, shift close\""))
+    }
 }
