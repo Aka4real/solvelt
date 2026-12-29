@@ -37,6 +37,7 @@ object TapSettleStateMachine {
             PaymentStage.FAILED,
         ),
         PaymentStage.UNDERPAID to setOf(
+            PaymentStage.CREATED,
             PaymentStage.QUOTED,
             PaymentStage.CONFIRMED,
             PaymentStage.PAID,
@@ -44,7 +45,12 @@ object TapSettleStateMachine {
             PaymentStage.FAILED,
         ),
         PaymentStage.PAID to emptySet(),
-        PaymentStage.FAILED to setOf(PaymentStage.QUOTED, PaymentStage.SUBMITTED, PaymentStage.FAILED),
+        PaymentStage.FAILED to setOf(
+            PaymentStage.CREATED,
+            PaymentStage.QUOTED,
+            PaymentStage.SUBMITTED,
+            PaymentStage.FAILED,
+        ),
     )
 
     fun canTransition(from: PaymentStage, to: PaymentStage): Boolean =
@@ -56,6 +62,14 @@ object TapSettleStateMachine {
         }
         return invoice.copy(stage = to)
     }
+
+    /** Formats an atomic base-unit amount with the correct decimals and ticker for SOL or USDC. */
+    fun formatSettlementAmount(rawAtomic: String, isSol: Boolean): String =
+        if (isSol) {
+            "${formatRawTokenAmount(rawAtomic, 9)} SOL"
+        } else {
+            "${formatRawTokenAmount(rawAtomic, USDC_DECIMALS)} USDC"
+        }
 
     /**
      * Authoritative client-side settlement gate. Never trusts `SUBMITTED`, `PENDING`, `UNDERPAID`,

@@ -1896,6 +1896,429 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
     expect(await notFoundRes.json()).toEqual({ found: false, signature: null, receipt: null });
   });
 
+  it("ignores unlabeled partial txs in /v1/pos/find-payment while surfacing memo-matched UNDERPAID and FAILED txs", async () => {
+    const env = makeEnv();
+    const SIG_UNLABELED_DUST =
+      "4Berv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const SIG_MEMO_UNDERPAID =
+      "4Cerv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const SIG_MEMO_FAILED =
+      "4Derv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+
+    // Case 1: Only unlabeled dust tx -> must NOT hijack invoice
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
+      if (rpc.method === "getSignaturesForAddress") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: [{ signature: SIG_UNLABELED_DUST, err: null, memo: null, blockTime: 1797157500 }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            slot: 600,
+            blockTime: 1797157500,
+            meta: {
+              err: null,
+              preTokenBalances: [],
+              postTokenBalances: [
+                { mint: USDC_MINT_DEVNET, owner: MERCHANT_ADDR, uiTokenAmount: { amount: "100", decimals: 6 } },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const dustRes = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "5000000",
+          invoiceId: "SV-DUST1",
+          createdAfterEpochSec: 1797157400,
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(dustRes.status).toBe(200);
+    expect(await dustRes.json()).toEqual({ found: false, signature: null, receipt: null });
+
+    // Case 2: Memo-matched UNDERPAID tx surfaces immediately
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
+      if (rpc.method === "getSignaturesForAddress") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: [
+              { signature: SIG_MEMO_UNDERPAID, err: null, memo: "[8] SV-PART1", blockTime: 1797157505 },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            slot: 601,
+            blockTime: 1797157505,
+            meta: {
+              err: null,
+              preTokenBalances: [],
+              postTokenBalances: [
+                { mint: USDC_MINT_DEVNET, owner: MERCHANT_ADDR, uiTokenAmount: { amount: "2000000", decimals: 6 } },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const underpaidRes = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "5000000",
+          invoiceId: "SV-PART1",
+          createdAfterEpochSec: 1797157400,
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(underpaidRes.status).toBe(200);
+    const underpaidJson = (await underpaidRes.json()) as {
+      found: boolean;
+      signature: string;
+      settledMint: string;
+      receipt: { status: string; receivedAtomic: string; shortfallAtomic: string };
+    };
+    expect(underpaidJson.found).toBe(true);
+    expect(underpaidJson.signature).toBe(SIG_MEMO_UNDERPAID);
+    expect(underpaidJson.settledMint).toBe(USDC_MINT_DEVNET);
+    expect(underpaidJson.receipt.status).toBe("UNDERPAID");
+    expect(underpaidJson.receipt.receivedAtomic).toBe("2000000");
+    expect(underpaidJson.receipt.shortfallAtomic).toBe("3000000");
+
+    // Case 3: Memo-matched FAILED tx (err != null) surfaces immediately
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
+      if (rpc.method === "getSignaturesForAddress") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: [
+              {
+                signature: SIG_MEMO_FAILED,
+                err: { InstructionError: [0, "InsufficientFunds"] },
+                memo: "[8] SV-FAIL1",
+                blockTime: 1797157510,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            slot: 602,
+            blockTime: 1797157510,
+            meta: { err: { InstructionError: [0, "InsufficientFunds"] } },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const failedRes = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "5000000",
+          invoiceId: "SV-FAIL1",
+          createdAfterEpochSec: 1797157400,
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(failedRes.status).toBe(200);
+    const failedJson = (await failedRes.json()) as {
+      found: boolean;
+      signature: string;
+      receipt: { status: string };
+    };
+    expect(failedJson.found).toBe(true);
+    expect(failedJson.signature).toBe(SIG_MEMO_FAILED);
+    expect(failedJson.receipt.status).toBe("FAILED");
+  });
+
+  it("uses zero-trust invoice hints from /v1/pos/verify-receipt without allowing low-amount spoofing", async () => {
+    const env = makeEnv();
+    const SIG_HINT =
+      "4Eerv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string };
+      if (rpc.method === "getSignaturesForAddress") {
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: [] }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            slot: 700,
+            blockTime: 1797157600,
+            meta: {
+              err: null,
+              preTokenBalances: [],
+              postTokenBalances: [
+                { mint: USDC_MINT_DEVNET, owner: MERCHANT_ADDR, uiTokenAmount: { amount: "1000000", decimals: 6 } },
+              ],
+            },
+            transaction: {
+              message: {
+                accountKeys: [{ pubkey: PAYER_ADDR }, { pubkey: MERCHANT_ADDR }],
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    // Buyer submits verify-receipt with a spoofed low target (1 USDC) -> writes hint
+    const buyerVerify = await app.request(
+      "/v1/pos/verify-receipt",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          signature: SIG_HINT,
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "1000000",
+          invoiceId: "SV-HINT1",
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(buyerVerify.status).toBe(200);
+
+    // Merchant polls with authoritative target (5 USDC) for a DIFFERENT invoice -> hint must NOT trust buyer's 1 USDC
+    // First remove claimed receipt so we test hint re-evaluation specifically under SV-HINT2
+    await env.SOLVELT_KV.put(
+      `invoice-hint:devnet:${MERCHANT_ADDR}:SV-HINT2`,
+      JSON.stringify({
+        signature: SIG_HINT,
+        settledMint: USDC_MINT_DEVNET,
+        status: "PAID",
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    const merchantFind = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "5000000",
+          invoiceId: "SV-HINT2",
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(merchantFind.status).toBe(200);
+    // Already claimed by SV-HINT1 so SV-HINT2 ignores it cleanly
+    expect(await merchantFind.json()).toEqual({ found: false, signature: null, receipt: null });
+
+    // Unclaimed hint with spoofed PAID status -> re-evaluated against merchant's 5 USDC -> returns UNDERPAID!
+    const SIG_HINT_SPOOF =
+      "4Aerv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    await env.SOLVELT_KV.put(
+      `invoice-hint:devnet:${MERCHANT_ADDR}:SV-SPOOF`,
+      JSON.stringify({
+        signature: SIG_HINT_SPOOF,
+        settledMint: USDC_MINT_DEVNET,
+        status: "PAID",
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    const spoofRes = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "5000000",
+          invoiceId: "SV-SPOOF",
+          cluster: "devnet",
+        }),
+      },
+      env,
+    );
+    expect(spoofRes.status).toBe(200);
+    const spoofJson = (await spoofRes.json()) as {
+      found: boolean;
+      signature: string;
+      receipt: { status: string; receivedAtomic: string; shortfallAtomic: string };
+    };
+    expect(spoofJson.found).toBe(true);
+    expect(spoofJson.signature).toBe(SIG_HINT_SPOOF);
+    expect(spoofJson.receipt.status).toBe("UNDERPAID");
+    expect(spoofJson.receipt.receivedAtomic).toBe("1000000");
+    expect(spoofJson.receipt.shortfallAtomic).toBe("4000000");
+  });
+
+  it("supports opt-in Devnet SOL fallback and ignoredSignatures on /v1/pos/find-payment while ignoring it on Mainnet", async () => {
+    const env = makeEnv();
+    const SIG_OLD_FAIL =
+      "3Aerv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const SIG_SOL_PAID =
+      "2Aerv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+    const merchantUsdcAta = await deriveAssociatedTokenAddress(MERCHANT_ADDR, USDC_MINT_DEVNET);
+    const queriedAddresses: string[] = [];
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const rpc = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
+      if (rpc.method === "getSignaturesForAddress") {
+        const addr = String(rpc.params[0]);
+        queriedAddresses.push(addr);
+        if (addr === merchantUsdcAta) {
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: [] }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: [
+              { signature: SIG_OLD_FAIL, err: { InstructionError: [0, "Custom"] }, memo: "[7] SV-SOL1", blockTime: 1797157500 },
+              { signature: SIG_SOL_PAID, err: null, memo: "[7] SV-SOL1", blockTime: 1797157520 },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            slot: 800,
+            blockTime: 1797157520,
+            meta: {
+              err: null,
+              preBalances: [500000000, 10000000],
+              postBalances: [399995000, 110000000],
+            },
+            transaction: {
+              message: {
+                accountKeys: [{ pubkey: PAYER_ADDR }, { pubkey: MERCHANT_ADDR }],
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const solRes = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_DEVNET,
+          minExpectedAtomic: "10000000",
+          invoiceId: "SV-SOL1",
+          createdAfterEpochSec: 1797157400,
+          cluster: "devnet",
+          allowDevnetSolFallback: true,
+          minExpectedSolLamports: "100000000",
+          ignoredSignatures: [SIG_OLD_FAIL],
+        }),
+      },
+      env,
+    );
+    expect(solRes.status).toBe(200);
+    const solJson = (await solRes.json()) as {
+      found: boolean;
+      signature: string;
+      settledMint: string;
+      minExpectedAtomic: string;
+      receipt: { status: string; receivedAtomic: string };
+    };
+    expect(solJson.found).toBe(true);
+    expect(solJson.signature).toBe(SIG_SOL_PAID);
+    expect(solJson.settledMint).toBe(SOL_MINT);
+    expect(solJson.minExpectedAtomic).toBe("100000000");
+    expect(solJson.receipt.status).toBe("PAID");
+    expect(solJson.receipt.receivedAtomic).toBe("100000000");
+    expect(queriedAddresses).toEqual([merchantUsdcAta, MERCHANT_ADDR]);
+
+    // Mainnet MUST ignore allowDevnetSolFallback: true and only query the USDC ATA
+    queriedAddresses.length = 0;
+    const mainnetUsdcAta = await deriveAssociatedTokenAddress(MERCHANT_ADDR, USDC_MINT_MAINNET);
+    const mainnetRes = await app.request(
+      "/v1/pos/find-payment",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          merchantPubkey: MERCHANT_ADDR,
+          expectedMint: USDC_MINT_MAINNET,
+          minExpectedAtomic: "10000000",
+          invoiceId: "SV-MAIN1",
+          cluster: "mainnet-beta",
+          allowDevnetSolFallback: true,
+          minExpectedSolLamports: "100000000",
+        }),
+      },
+      env,
+    );
+    expect(mainnetRes.status).toBe(200);
+    expect(await mainnetRes.json()).toEqual({ found: false, signature: null, receipt: null });
+    expect(queriedAddresses).toEqual([mainnetUsdcAta]);
+  });
+
   it("exempts canonical Mainnet stablecoins in X-Ray, catches Base58 authorities and spoofs, and serves /v1/token/search", async () => {
     const mockKv = createMockKv();
     const env = makeEnv({ SOLVELT_KV: mockKv });

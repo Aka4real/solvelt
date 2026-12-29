@@ -24,7 +24,7 @@ import {
 } from "../services/coingecko.js";
 import { SkrDomainError, resolveMerchantInput } from "../services/identity.js";
 import { executeJupiterV2Order, getJupiterV2Order } from "../services/jupiter.js";
-import { evaluateTransactionReceipt } from "../services/receiptVerifier.js";
+import { evaluateTransactionReceipt, transactionInvolvesMerchant } from "../services/receiptVerifier.js";
 import {
   broadcastSignedTransaction,
   getLatestBlockhash,
@@ -44,6 +44,7 @@ export const posRoutes = new Hono<{ Bindings: Env }>();
 
 const LIQUID_TOKENS_DEVNET_TTL_SECONDS = 30;
 const CLAIMED_RECEIPT_KV_TTL_SECONDS = 30 * 24 * 60 * 60;
+const INVOICE_HINT_KV_TTL_SECONDS = 15 * 60;
 
 interface QuoteBody {
   invoiceId?: string;
@@ -80,6 +81,16 @@ interface FindPaymentBody {
   invoiceId?: string | null;
   createdAfterEpochSec?: number | null;
   cluster?: string;
+  allowDevnetSolFallback?: boolean;
+  minExpectedSolLamports?: string | null;
+  ignoredSignatures?: string[] | null;
+}
+
+interface InvoicePaymentHint {
+  signature: string;
+  settledMint: string;
+  status: "PAID" | "UNDERPAID" | "FAILED";
+  updatedAt: string;
 }
 
 interface ClaimedReceiptRecord {
@@ -89,6 +100,69 @@ interface ClaimedReceiptRecord {
   expectedMint: string;
   receivedAtomic: string;
   claimedAt: string;
+}
+
+function invoiceHintKey(cluster: Cluster, merchantPubkey: string, invoiceId: string): string {
+  return `invoice-hint:${cluster}:${merchantPubkey}:${invoiceId}`;
+}
+
+async function saveInvoicePaymentHint(
+  env: Env,
+  params: {
+    cluster: Cluster;
+    merchantPubkey: string;
+    invoiceId: string;
+    signature: string;
+    settledMint: string;
+    status: "PAID" | "UNDERPAID" | "FAILED";
+  },
+): Promise<void> {
+  if (!env.SOLVELT_KV) return;
+  const key = invoiceHintKey(params.cluster, params.merchantPubkey, params.invoiceId);
+  try {
+    const existing = await env.SOLVELT_KV.get<InvoicePaymentHint>(key, "json");
+    if (existing?.status === "PAID" && params.status !== "PAID") {
+      return;
+    }
+    const hint: InvoicePaymentHint = {
+      signature: params.signature,
+      settledMint: params.settledMint,
+      status: params.status,
+      updatedAt: new Date().toISOString(),
+    };
+    await env.SOLVELT_KV.put(key, JSON.stringify(hint), {
+      expirationTtl: INVOICE_HINT_KV_TTL_SECONDS,
+    });
+  } catch {
+    // Non-fatal acceleration hint; merchant still scans on-chain directly.
+  }
+}
+
+async function getInvoicePaymentHint(
+  env: Env,
+  cluster: Cluster,
+  merchantPubkey: string,
+  invoiceId: string,
+): Promise<InvoicePaymentHint | null> {
+  if (!env.SOLVELT_KV) return null;
+  try {
+    return await env.SOLVELT_KV.get<InvoicePaymentHint>(
+      invoiceHintKey(cluster, merchantPubkey, invoiceId),
+      "json",
+    );
+  } catch {
+    return null;
+  }
+}
+
+function memoMatchesInvoiceId(rawMemo: string | null | undefined, invoiceId: string | null): boolean {
+  if (!rawMemo || !invoiceId) return false;
+  const parts = rawMemo.split(";");
+  for (const part of parts) {
+    const cleaned = part.replace(/^\[\d+\]\s*/, "").trim();
+    if (cleaned === invoiceId) return true;
+  }
+  return false;
 }
 
 function parseOptionalEpochSec(raw: unknown): { ok: true; value: number | null } | { ok: false } {
@@ -753,6 +827,27 @@ posRoutes.post("/v1/pos/verify-receipt", async (c) => {
           reason: `Transaction signature was already claimed for invoice ${claim.claimedInvoiceId}`,
         });
       }
+      await saveInvoicePaymentHint(c.env, {
+        cluster,
+        merchantPubkey,
+        invoiceId,
+        signature,
+        settledMint: expectedMint,
+        status: "PAID",
+      });
+    } else if (
+      invoiceId &&
+      (receipt.status === "UNDERPAID" || receipt.status === "FAILED") &&
+      transactionInvolvesMerchant(tx, merchantPubkey)
+    ) {
+      await saveInvoicePaymentHint(c.env, {
+        cluster,
+        merchantPubkey,
+        invoiceId,
+        signature,
+        settledMint: expectedMint,
+        status: receipt.status,
+      });
     }
 
     return c.json(receipt);
@@ -780,6 +875,12 @@ posRoutes.post("/v1/pos/find-payment", async (c) => {
   const minExpectedAtomic = body.minExpectedAtomic?.trim() ?? "";
   const invoiceId = normalizeOptionalInvoiceId(body.invoiceId);
   const createdAfterRes = parseOptionalEpochSec(body.createdAfterEpochSec);
+  const allowDevnetSolFallback = cluster === "devnet" && body.allowDevnetSolFallback === true;
+  const ignoredSet = new Set(
+    (Array.isArray(body.ignoredSignatures) ? body.ignoredSignatures : [])
+      .map((s) => (typeof s === "string" ? s.trim() : ""))
+      .filter(Boolean),
+  );
 
   if (!isValidBase58Address(merchantPubkey)) {
     return c.json({ error: "Invalid merchantPubkey" }, 400);
@@ -795,67 +896,219 @@ posRoutes.post("/v1/pos/find-payment", async (c) => {
   }
 
   const createdAfterEpochSec = createdAfterRes.value;
+  let cachedSolMinLamports: bigint | null | undefined = undefined;
+
+  const resolveDevnetSolMinLamports = async (): Promise<bigint | null> => {
+    if (cachedSolMinLamports !== undefined) return cachedSolMinLamports;
+    const provided = typeof body.minExpectedSolLamports === "string" ? body.minExpectedSolLamports.trim() : "";
+    if (/^\d+$/.test(provided) && BigInt(provided) > 0n) {
+      cachedSolMinLamports = BigInt(provided);
+      return cachedSolMinLamports;
+    }
+    try {
+      const rates = await fetchFiatRates(c.env, ["usd"]);
+      const solUsd = rates.solRates.usd;
+      const usdcUsd = rates.usdcRates.usd ?? 1.0;
+      if (typeof solUsd !== "number" || !Number.isFinite(solUsd) || solUsd <= 0) {
+        cachedSolMinLamports = null;
+        return null;
+      }
+      const targetUsd = (Number(BigInt(minExpectedAtomic)) / 10 ** USDC_DECIMALS) * usdcUsd;
+      const exactLamports = Math.max(1, Math.ceil((targetUsd / solUsd) * 10 ** SOL_DECIMALS));
+      // Allow up to 2% FX drift between buyer quote and merchant watch evaluation.
+      cachedSolMinLamports = BigInt(Math.max(1, Math.floor(exactLamports * 0.98)));
+      return cachedSolMinLamports;
+    } catch {
+      cachedSolMinLamports = null;
+      return null;
+    }
+  };
 
   try {
+    let boundAlert: {
+      signature: string;
+      settledMint: string;
+      minExpectedAtomic: string;
+      receipt: ReturnType<typeof evaluateTransactionReceipt>;
+    } | null = null;
+
+    // Fast zero-trust invoice hint check: always re-verifies on-chain against merchant's own target.
+    const hint = invoiceId
+      ? await getInvoicePaymentHint(c.env, cluster, merchantPubkey, invoiceId)
+      : null;
+    if (hint && isValidBase58Signature(hint.signature) && !ignoredSet.has(hint.signature)) {
+      const existingInvoiceId = await getClaimedReceiptInvoiceId(c.env, cluster, hint.signature);
+      if (existingInvoiceId === null || existingInvoiceId === invoiceId) {
+        let evalMint: string | null = null;
+        let evalMin: string | null = null;
+        if (hint.settledMint === expectedMint) {
+          evalMint = expectedMint;
+          evalMin = minExpectedAtomic;
+        } else if (allowDevnetSolFallback && hint.settledMint === SOL_MINT) {
+          const solMin = await resolveDevnetSolMinLamports();
+          if (solMin !== null) {
+            evalMint = SOL_MINT;
+            evalMin = solMin.toString();
+          }
+        }
+
+        if (evalMint && evalMin) {
+          const tx = await getParsedTransaction(c.env, cluster, hint.signature);
+          const receipt = evaluateTransactionReceipt(tx, {
+            signature: hint.signature,
+            merchantPubkey,
+            expectedMint: evalMint,
+            minExpectedAtomic: evalMin,
+            cluster,
+            createdAfterEpochSec,
+          });
+
+          if (receipt.status === "PAID") {
+            const claim = await claimReceiptAtomic(c.env, {
+              signature: hint.signature,
+              cluster,
+              invoiceId: invoiceId!,
+              merchantPubkey,
+              expectedMint: evalMint,
+              receivedAtomic: receipt.receivedAtomic,
+            });
+            if (claim.ok) {
+              return c.json({
+                found: true,
+                signature: hint.signature,
+                settledMint: evalMint,
+                minExpectedAtomic: evalMin,
+                receipt,
+              });
+            }
+          } else if (
+            (receipt.status === "UNDERPAID" || receipt.status === "FAILED") &&
+            transactionInvolvesMerchant(tx, merchantPubkey)
+          ) {
+            boundAlert = {
+              signature: hint.signature,
+              settledMint: evalMint,
+              minExpectedAtomic: evalMin,
+              receipt,
+            };
+          }
+        }
+      }
+    }
+
     const targetAddr =
       expectedMint === SOL_MINT
         ? merchantPubkey
         : await deriveAssociatedTokenAddress(merchantPubkey, expectedMint);
 
-    const sigInfos = await getSignaturesForAddress(c.env, cluster, targetAddr, 8);
-    const candidates: string[] = [];
-
-    for (const sigInfo of sigInfos) {
-      if (sigInfo.err !== null && sigInfo.err !== undefined) continue;
-      const sig = sigInfo.signature?.trim() ?? "";
-      if (!isValidBase58Signature(sig)) continue;
-      if (
-        createdAfterEpochSec !== null &&
-        typeof sigInfo.blockTime === "number" &&
-        Number.isFinite(sigInfo.blockTime) &&
-        sigInfo.blockTime < createdAfterEpochSec - 120
-      ) {
-        continue;
+    const targets: Array<{ addr: string; mint: string; minAtomic: string }> = [
+      { addr: targetAddr, mint: expectedMint, minAtomic: minExpectedAtomic },
+    ];
+    if (allowDevnetSolFallback && expectedMint !== SOL_MINT) {
+      const solMin = await resolveDevnetSolMinLamports();
+      if (solMin !== null) {
+        targets.push({ addr: merchantPubkey, mint: SOL_MINT, minAtomic: solMin.toString() });
       }
-      const existingInvoiceId = await getClaimedReceiptInvoiceId(c.env, cluster, sig);
-      if (existingInvoiceId !== null && existingInvoiceId !== invoiceId) {
-        continue;
-      }
-      candidates.push(sig);
-      if (candidates.length >= 5) break;
     }
 
-    for (const signature of candidates) {
-      const tx = await getParsedTransaction(c.env, cluster, signature);
-      const receipt = evaluateTransactionReceipt(tx, {
-        signature,
-        merchantPubkey,
-        expectedMint,
-        minExpectedAtomic,
-        cluster,
-        createdAfterEpochSec,
-      });
+    for (const target of targets) {
+      const sigInfos = await getSignaturesForAddress(c.env, cluster, target.addr, 8);
+      const memoCandidates: Array<{ sig: string; memoMatched: boolean }> = [];
+      const otherCandidates: Array<{ sig: string; memoMatched: boolean }> = [];
 
-      if (receipt.status === "PAID") {
-        if (invoiceId) {
-          const claim = await claimReceiptAtomic(c.env, {
-            signature,
-            cluster,
-            invoiceId,
-            merchantPubkey,
-            expectedMint,
-            receivedAtomic: receipt.receivedAtomic,
-          });
-          if (!claim.ok) {
-            continue;
-          }
+      for (const sigInfo of sigInfos) {
+        const sig = sigInfo.signature?.trim() ?? "";
+        if (!isValidBase58Signature(sig)) continue;
+        if (ignoredSet.has(sig)) continue;
+        if (
+          createdAfterEpochSec !== null &&
+          typeof sigInfo.blockTime === "number" &&
+          Number.isFinite(sigInfo.blockTime) &&
+          sigInfo.blockTime < createdAfterEpochSec - 120
+        ) {
+          continue;
         }
-        return c.json({
-          found: true,
-          signature,
-          receipt,
-        });
+        const memoMatched = memoMatchesInvoiceId(sigInfo.memo, invoiceId);
+        const hasErr = sigInfo.err !== null && sigInfo.err !== undefined;
+        if (hasErr && !memoMatched) continue;
+
+        const existingInvoiceId = await getClaimedReceiptInvoiceId(c.env, cluster, sig);
+        if (existingInvoiceId !== null && existingInvoiceId !== invoiceId) {
+          continue;
+        }
+        if (memoMatched) {
+          memoCandidates.push({ sig, memoMatched: true });
+        } else {
+          otherCandidates.push({ sig, memoMatched: false });
+        }
       }
+
+      const candidates = [...memoCandidates, ...otherCandidates].slice(0, 5);
+
+      for (const candidate of candidates) {
+        const tx = await getParsedTransaction(c.env, cluster, candidate.sig);
+        const receipt = evaluateTransactionReceipt(tx, {
+          signature: candidate.sig,
+          merchantPubkey,
+          expectedMint: target.mint,
+          minExpectedAtomic: target.minAtomic,
+          cluster,
+          createdAfterEpochSec,
+        });
+
+        if (receipt.status === "PAID") {
+          if (invoiceId) {
+            const claim = await claimReceiptAtomic(c.env, {
+              signature: candidate.sig,
+              cluster,
+              invoiceId,
+              merchantPubkey,
+              expectedMint: target.mint,
+              receivedAtomic: receipt.receivedAtomic,
+            });
+            if (!claim.ok) {
+              continue;
+            }
+            await saveInvoicePaymentHint(c.env, {
+              cluster,
+              merchantPubkey,
+              invoiceId,
+              signature: candidate.sig,
+              settledMint: target.mint,
+              status: "PAID",
+            });
+          }
+          return c.json({
+            found: true,
+            signature: candidate.sig,
+            settledMint: target.mint,
+            minExpectedAtomic: target.minAtomic,
+            receipt,
+          });
+        } else if (
+          candidate.memoMatched &&
+          (receipt.status === "UNDERPAID" || receipt.status === "FAILED") &&
+          boundAlert === null
+        ) {
+          // Never let unlabeled/unrelated partial or failed txs hijack the merchant's invoice.
+          boundAlert = {
+            signature: candidate.sig,
+            settledMint: target.mint,
+            minExpectedAtomic: target.minAtomic,
+            receipt,
+          };
+        }
+      }
+    }
+
+    if (boundAlert !== null) {
+      return c.json({
+        found: true,
+        signature: boundAlert.signature,
+        settledMint: boundAlert.settledMint,
+        minExpectedAtomic: boundAlert.minExpectedAtomic,
+        receipt: boundAlert.receipt,
+      });
     }
 
     return c.json({

@@ -283,4 +283,21 @@ class TapSettleStateMachineTest {
         assertEquals(TapSettleMode.BUYER, defaultTapSettleMode(isMerchantAccount = false))
         assertEquals(TapSettleMode.MERCHANT, defaultTapSettleMode(isMerchantAccount = true))
     }
+
+    @Test
+    fun allowsResumingListeningFromUnderpaidOrFailedButNeverFromPaid() {
+        assertTrue(TapSettleStateMachine.canTransition(PaymentStage.UNDERPAID, PaymentStage.CREATED))
+        assertTrue(TapSettleStateMachine.canTransition(PaymentStage.FAILED, PaymentStage.CREATED))
+        assertFalse(TapSettleStateMachine.canTransition(PaymentStage.PAID, PaymentStage.CREATED))
+        assertFalse(TapSettleStateMachine.canTransition(PaymentStage.PAID, PaymentStage.UNDERPAID))
+        assertFalse(TapSettleStateMachine.canTransition(PaymentStage.PAID, PaymentStage.FAILED))
+    }
+
+    @Test
+    fun formatsSettlementAmountsWithCorrectDecimalsAndTickers() {
+        assertEquals("2.159455175 SOL", TapSettleStateMachine.formatSettlementAmount("2159455175", isSol = true))
+        assertEquals("0.05 SOL", TapSettleStateMachine.formatSettlementAmount("50000000", isSol = true))
+        assertEquals("18.165 USDC", TapSettleStateMachine.formatSettlementAmount("18165000", isSol = false))
+        assertEquals("5 USDC", TapSettleStateMachine.formatSettlementAmount("5000000", isSol = false))
+    }
 }

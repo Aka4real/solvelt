@@ -122,6 +122,7 @@ data class TapSettleInvoice(
     val signature: String? = null,
     val explorerUrl: String? = null,
     val verifyResult: VerifyReceiptResponseDto? = null,
+    val settledMint: String? = null,
     val statusMessage: String? = null,
     val itemNote: String = "",
     val merchantProfile: MerchantInvoiceSnapshot? = null,

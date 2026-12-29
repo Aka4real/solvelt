@@ -162,3 +162,27 @@ export function evaluateTransactionReceipt(
     explorerUrl,
   };
 }
+
+/**
+ * Returns true if [merchantPubkey] appears in the transaction's account keys (including loaded
+ * lookup-table addresses) or as an owner in pre/post token balance metadata.
+ */
+export function transactionInvolvesMerchant(
+  tx: ParsedSolanaTransaction | null,
+  merchantPubkey: string,
+): boolean {
+  if (!tx || !tx.meta) return false;
+  const idx = findAccountIndex(
+    tx.transaction?.message?.accountKeys,
+    tx.meta.loadedAddresses,
+    merchantPubkey,
+  );
+  if (idx >= 0) return true;
+  for (const entry of tx.meta.preTokenBalances ?? []) {
+    if (entry.owner === merchantPubkey) return true;
+  }
+  for (const entry of tx.meta.postTokenBalances ?? []) {
+    if (entry.owner === merchantPubkey) return true;
+  }
+  return false;
+}

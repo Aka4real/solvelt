@@ -242,6 +242,9 @@ data class FindPaymentRequestDto(
     val invoiceId: String? = null,
     val createdAfterEpochSec: Long? = null,
     val cluster: String? = null,
+    val allowDevnetSolFallback: Boolean = false,
+    val minExpectedSolLamports: String? = null,
+    val ignoredSignatures: List<String> = emptyList(),
 )
 
 @Serializable
@@ -249,6 +252,8 @@ data class FindPaymentResponseDto(
     val found: Boolean = false,
     val signature: String? = null,
     val receipt: VerifyReceiptResponseDto? = null,
+    val settledMint: String? = null,
+    val minExpectedAtomic: String? = null,
 )
 
 @Serializable

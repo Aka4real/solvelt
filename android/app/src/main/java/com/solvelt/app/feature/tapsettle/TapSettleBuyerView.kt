@@ -908,7 +908,7 @@ private fun BuyerCheckoutSheet(
                         ) {
                             AlertTriangleGlyph(tint = sem.onWarningContainer, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "Connected wallet matches the merchant address. Switch to the Demo Merchant to see a real post-minus-pre balance delta.",
+                                text = "Connected wallet matches the merchant address. Paying your own wallet moves 0 net funds and fails receipt verification — switch your spending wallet or use Demo Store.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = sem.onWarningContainer,
                             )
@@ -1028,6 +1028,7 @@ private fun BuyerCheckoutSheet(
                     isBusy = uiState.isBusy,
                     busyLabel = uiState.busyLabel,
                     connected = connectedPubkey != null,
+                    isSelfRecipient = isSelfRecipient,
                     onConnect = onConnect,
                     onRefreshQuote = onRequestQuote,
                     onPayInvoice = onPayInvoice,
@@ -1124,6 +1125,7 @@ private fun QuoteRouteAndTimerCard(
     isBusy: Boolean,
     busyLabel: String?,
     connected: Boolean,
+    isSelfRecipient: Boolean = false,
     onConnect: () -> Unit,
     onRefreshQuote: () -> Unit,
     onPayInvoice: () -> Unit,
@@ -1282,7 +1284,7 @@ private fun QuoteRouteAndTimerCard(
                     else -> onPayInvoice()
                 }
             },
-            enabled = !isBusy,
+            enabled = !isBusy && !isSelfRecipient,
             shapes = ButtonDefaults.shapes(),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1299,6 +1301,12 @@ private fun QuoteRouteAndTimerCard(
             } else if (!connected) {
                 Text(
                     text = "Connect Wallet to Pay",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            } else if (isSelfRecipient) {
+                Text(
+                    text = "Switch Wallet to Pay",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -1381,6 +1389,7 @@ internal fun SettlementOutcomeCard(
     uiState: TapSettleUiState,
     onRetryVerify: () -> Unit,
     onResetInvoice: () -> Unit,
+    onResumeListening: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val sem = MaterialTheme.semantic
@@ -1433,7 +1442,8 @@ internal fun SettlementOutcomeCard(
             val verify = invoice.verifyResult
             when (invoice.stage) {
                 PaymentStage.PAID -> {
-                    val isSolSettlement = invoice.quote?.routeMode == RouteMode.SOL_DIRECT_DEVNET
+                    val isSolSettlement =
+                        (invoice.settledMint ?: invoice.quote?.outputMint) == SolanaPda.SOL_MINT_BASE58
                     val receivedFormatted = verify?.receivedAtomic?.let { raw ->
                         if (isSolSettlement) {
                             "+${TapSettleStateMachine.formatRawTokenAmount(raw, 9)} SOL"
@@ -1577,7 +1587,18 @@ internal fun SettlementOutcomeCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (!isReplayed && !invoice.signature.isNullOrBlank()) {
+                        if (onResumeListening != null && !isReplayed) {
+                            Button(
+                                onClick = onResumeListening,
+                                enabled = !uiState.isBusy,
+                                shapes = ButtonDefaults.shapes(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 50.dp),
+                            ) {
+                                Text("Keep Listening")
+                            }
+                        } else if (!isReplayed && !invoice.signature.isNullOrBlank()) {
                             Button(
                                 onClick = onRetryVerify,
                                 enabled = !uiState.isBusy,

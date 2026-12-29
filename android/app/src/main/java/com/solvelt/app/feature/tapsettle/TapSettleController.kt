@@ -105,6 +105,7 @@ class TapSettleController(
     private var lastAccountRole: com.solvelt.app.feature.account.AccountRole? = initialAccount?.activeUser?.accountRole
     private var lastIsMerchantAccount: Boolean? = initialAccount?.isMerchantAccount
     private var lastSyncedHidePref: Boolean? = initialAccount?.preferences?.hideBalancesByDefault
+    private var ignoredAlertSignaturesByInvoice: Map<String, Set<String>> = emptyMap()
 
     init {
         scope.launch { refreshRatesInternal() }
@@ -548,6 +549,7 @@ class TapSettleController(
     fun resetInvoice() {
         activeJob?.cancel()
         merchantWatchJob?.cancel()
+        ignoredAlertSignaturesByInvoice = emptyMap()
         NdefInvoiceStore.clear()
         _state.update {
             it.copy(
@@ -605,10 +607,40 @@ class TapSettleController(
             return
         }
         val current = _state.value.invoice ?: return
-        if (current.stage != PaymentStage.CREATED ||
-            current.cluster != wallet.cluster.value ||
-            _state.value.activeMode != TapSettleMode.MERCHANT
-        ) {
+        if (current.cluster != wallet.cluster.value || _state.value.activeMode != TapSettleMode.MERCHANT) {
+            return
+        }
+        if (current.stage == PaymentStage.UNDERPAID || current.stage == PaymentStage.FAILED) {
+            val dismissedSig = current.signature?.takeIf { it.isNotBlank() }
+            if (dismissedSig != null) {
+                val existing = ignoredAlertSignaturesByInvoice[current.invoiceId].orEmpty()
+                ignoredAlertSignaturesByInvoice = ignoredAlertSignaturesByInvoice +
+                    (current.invoiceId to (existing + dismissedSig))
+            }
+            val resumed = TapSettleStateMachine.transition(current, PaymentStage.CREATED).copy(
+                signature = null,
+                explorerUrl = null,
+                verifyResult = null,
+                settledMint = null,
+                statusMessage = null,
+            )
+            val nfcActive = if (_state.value.nfcAvailable) {
+                NdefInvoiceStore.setActiveUri(resumed.solanaPayUri)
+                true
+            } else {
+                false
+            }
+            _state.update {
+                it.copy(
+                    invoice = resumed,
+                    nfcBroadcastActive = nfcActive,
+                    errorMessage = null,
+                )
+            }
+            startMerchantAutoWatch(resumed, current.cluster, immediateFirstPoll = true)
+            return
+        }
+        if (current.stage != PaymentStage.CREATED) {
             return
         }
         startMerchantAutoWatch(current, current.cluster, immediateFirstPoll = true)
@@ -1040,6 +1072,7 @@ class TapSettleController(
         }
 
         merchantWatchJob?.cancel()
+        ignoredAlertSignaturesByInvoice = emptyMap()
         _state.update {
             it.copy(
                 invoice = invoice,
@@ -1379,6 +1412,15 @@ class TapSettleController(
             _state.update { it.copy(errorMessage = "Connect a Solana wallet before signing.") }
             return
         }
+        if (connectedPubkey == inv.effectiveMerchantPubkey || connectedPubkey == inv.merchantInput) {
+            _state.update {
+                it.copy(
+                    errorMessage = "You're paying your own merchant wallet, so no net funds move and the receipt would " +
+                        "show as underpaid. Switch your spending wallet to a different address or pay a different merchant.",
+                )
+            }
+            return
+        }
         if (inv.cluster != cluster) {
             _state.update { it.copy(errorMessage = "Cluster changed; create a new invoice on ${cluster.label}.") }
             return
@@ -1492,7 +1534,64 @@ class TapSettleController(
         val sig = current.signature ?: return
         val merchantPubkey = current.effectiveMerchantPubkey ?: return
         val expectedMint = current.quote?.outputMint ?: cluster.usdcMint
+        val isSol = expectedMint == SolanaPda.SOL_MINT_BASE58
         val minExpectedAtomic = current.expectedSettlementAtomic
+
+        suspend fun finalizePaid(settledMint: String, verified: VerifyReceiptResponseDto) {
+            val confirmedStep = if (current.stage == PaymentStage.SUBMITTED) {
+                TapSettleStateMachine.transition(current, PaymentStage.CONFIRMED)
+            } else {
+                current
+            }
+            val paid = TapSettleStateMachine.transition(confirmedStep, PaymentStage.PAID).copy(
+                verifyResult = verified,
+                settledMint = settledMint,
+                explorerUrl = verified.explorerUrl.ifBlank { current.explorerUrl },
+                statusMessage = buildPaidMessage(settledMint, verified.receivedAtomic),
+            )
+            merchantWatchJob?.cancel()
+            NdefInvoiceStore.clear()
+            _state.update {
+                it.copy(
+                    invoice = paid,
+                    nfcBroadcastActive = false,
+                    merchantAutoWatchActive = false,
+                    merchantAutoWatchStatus = null,
+                )
+            }
+            persistPaidInvoice(
+                paid = paid,
+                cluster = cluster,
+                expectedMint = settledMint,
+                receivedAtomic = verified.receivedAtomic,
+                slot = verified.slot,
+            )
+            announcePaidSoundbox(paid, settledMint, verified.receivedAtomic)
+        }
+
+        suspend fun tryExternalDevnetSolFallback(): Boolean {
+            if (current.quote != null ||
+                cluster != ClusterConfig.DEVNET ||
+                expectedMint != cluster.usdcMint
+            ) {
+                return false
+            }
+            val solMin = computeDevnetSolMinLamports(current.targetUsdcAtomic) ?: return false
+            val solVerify = verifyOnce(
+                cluster = cluster,
+                signature = sig,
+                merchantPubkey = merchantPubkey,
+                expectedMint = SolanaPda.SOL_MINT_BASE58,
+                minExpectedAtomic = solMin,
+                invoiceId = current.invoiceId,
+                createdAfterEpochSec = current.createdAtEpochSec,
+            )
+            if (TapSettleStateMachine.canMarkPaid(solVerify, solMin)) {
+                finalizePaid(SolanaPda.SOL_MINT_BASE58, solVerify)
+                return true
+            }
+            return false
+        }
 
         for (attempt in 1..MAX_VERIFY_ATTEMPTS) {
             val live = _state.value.invoice
@@ -1512,39 +1611,18 @@ class TapSettleController(
             when (verify.status) {
                 VerifyReceiptStatus.PAID -> {
                     if (TapSettleStateMachine.canMarkPaid(verify, minExpectedAtomic)) {
-                        val confirmedStep = if (current.stage == PaymentStage.SUBMITTED) {
-                            TapSettleStateMachine.transition(current, PaymentStage.CONFIRMED)
-                        } else {
-                            current
-                        }
-                        val paid = TapSettleStateMachine.transition(confirmedStep, PaymentStage.PAID).copy(
-                            verifyResult = verify,
-                            explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
-                            statusMessage = buildPaidMessage(expectedMint, verify.receivedAtomic),
-                        )
-                        merchantWatchJob?.cancel()
-                        NdefInvoiceStore.clear()
-                        _state.update {
-                            it.copy(
-                                invoice = paid,
-                                nfcBroadcastActive = false,
-                                merchantAutoWatchActive = false,
-                                merchantAutoWatchStatus = null,
-                            )
-                        }
-                        persistPaidInvoice(
-                            paid = paid,
-                            cluster = cluster,
-                            expectedMint = expectedMint,
-                            receivedAtomic = verify.receivedAtomic,
-                            slot = verify.slot,
-                        )
-                        announcePaidSoundbox(paid, expectedMint, verify.receivedAtomic)
+                        finalizePaid(expectedMint, verify)
                         return
                     } else {
+                        if (verify.receivedAtomic == "0" && tryExternalDevnetSolFallback()) {
+                            return
+                        }
+                        val receivedLabel = TapSettleStateMachine.formatSettlementAmount(verify.receivedAtomic, isSol)
+                        val minLabel = TapSettleStateMachine.formatSettlementAmount(minExpectedAtomic, isSol)
                         val underpaid = TapSettleStateMachine.transition(current, PaymentStage.UNDERPAID).copy(
                             verifyResult = verify,
-                            statusMessage = "Confirmed receipt (${verify.receivedAtomic}) is below minimum expected ($minExpectedAtomic).",
+                            settledMint = expectedMint,
+                            statusMessage = "Confirmed receipt ($receivedLabel) is below minimum expected ($minLabel).",
                         )
                         merchantWatchJob?.cancel()
                         _state.update {
@@ -1559,15 +1637,21 @@ class TapSettleController(
                     }
                 }
                 VerifyReceiptStatus.UNDERPAID -> {
+                    if (verify.receivedAtomic == "0" && tryExternalDevnetSolFallback()) {
+                        return
+                    }
                     val confirmedStep = if (current.stage == PaymentStage.SUBMITTED) {
                         TapSettleStateMachine.transition(current, PaymentStage.CONFIRMED)
                     } else {
                         current
                     }
+                    val receivedLabel = TapSettleStateMachine.formatSettlementAmount(verify.receivedAtomic, isSol)
+                    val shortfallLabel = TapSettleStateMachine.formatSettlementAmount(verify.shortfallAtomic, isSol)
                     val underpaid = TapSettleStateMachine.transition(confirmedStep, PaymentStage.UNDERPAID).copy(
                         verifyResult = verify,
+                        settledMint = expectedMint,
                         explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
-                        statusMessage = "Confirmed on-chain, but balance delta is underpaid (shortfall: ${verify.shortfallAtomic} base units).",
+                        statusMessage = "Confirmed on-chain, but payment was underpaid (received $receivedLabel, shortfall $shortfallLabel).",
                     )
                     merchantWatchJob?.cancel()
                     _state.update {
@@ -1592,6 +1676,7 @@ class TapSettleController(
                     }
                     val failed = TapSettleStateMachine.transition(current, PaymentStage.FAILED).copy(
                         verifyResult = verify,
+                        settledMint = expectedMint,
                         explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
                         statusMessage = banner,
                     )
@@ -1609,8 +1694,10 @@ class TapSettleController(
                 VerifyReceiptStatus.FAILED -> {
                     val failed = TapSettleStateMachine.transition(current, PaymentStage.FAILED).copy(
                         verifyResult = verify,
+                        settledMint = expectedMint,
                         explorerUrl = verify.explorerUrl.ifBlank { current.explorerUrl },
-                        statusMessage = "Transaction failed on-chain (meta.err != null).",
+                        statusMessage = verify.reason?.takeIf { it.isNotBlank() }
+                            ?: "Transaction failed on-chain (no funds transferred).",
                     )
                     merchantWatchJob?.cancel()
                     _state.update {
@@ -1696,6 +1783,13 @@ class TapSettleController(
 
                 val expectedMint = current.quote?.outputMint ?: cluster.usdcMint
                 val minExpectedAtomic = current.expectedSettlementAtomic
+                val allowSolFallback = cluster == ClusterConfig.DEVNET && expectedMint == cluster.usdcMint
+                val localMinSolLamports = if (allowSolFallback) {
+                    computeDevnetSolMinLamports(current.targetUsdcAtomic)
+                } else {
+                    null
+                }
+                val ignoredSigs = ignoredAlertSignaturesByInvoice[watchedInvoiceId]?.toList().orEmpty()
                 val result = try {
                     api.findIncomingPayment(
                         FindPaymentRequestDto(
@@ -1705,6 +1799,9 @@ class TapSettleController(
                             invoiceId = watchedInvoiceId,
                             createdAfterEpochSec = current.createdAtEpochSec,
                             cluster = cluster.proxyCluster,
+                            allowDevnetSolFallback = allowSolFallback,
+                            minExpectedSolLamports = localMinSolLamports,
+                            ignoredSignatures = ignoredSigs,
                         ),
                     )
                 } catch (e: CancellationException) {
@@ -1734,6 +1831,24 @@ class TapSettleController(
                 val sig = result.signature
                 val receipt = result.receipt
                 if (result.found && !sig.isNullOrBlank() && receipt != null) {
+                    if (sig in ignoredAlertSignaturesByInvoice[watchedInvoiceId].orEmpty()) {
+                        continue
+                    }
+                    val settledMint = result.settledMint?.takeIf { it.isNotBlank() } ?: expectedMint
+                    val isSol = settledMint == SolanaPda.SOL_MINT_BASE58
+                    if (isSol && cluster != ClusterConfig.DEVNET) continue
+                    if (!isSol && settledMint != cluster.usdcMint) continue
+
+                    val requiredMinAtomic = if (isSol) {
+                        localMinSolLamports
+                            ?: result.minExpectedAtomic?.takeIf {
+                                it.toBigIntegerOrNull()?.let { v -> v > BigInteger.ZERO } == true
+                            }
+                            ?: continue
+                    } else {
+                        minExpectedAtomic
+                    }
+
                     if (receipt.status == VerifyReceiptStatus.REPLAYED) {
                         val details = buildList {
                             receipt.claimedInvoiceId?.takeIf { it.isNotBlank() }?.let { add("Invoice: $it") }
@@ -1746,15 +1861,18 @@ class TapSettleController(
                         }
                         val submitted = TapSettleStateMachine.transition(latest, PaymentStage.SUBMITTED).copy(
                             signature = sig,
+                            settledMint = settledMint,
                             explorerUrl = receipt.explorerUrl.ifBlank { cluster.explorerTxUrl(sig) },
                         )
                         val failed = TapSettleStateMachine.transition(submitted, PaymentStage.FAILED).copy(
                             verifyResult = receipt,
                             statusMessage = banner,
                         )
+                        NdefInvoiceStore.clear()
                         _state.update {
                             it.copy(
                                 invoice = failed,
+                                nfcBroadcastActive = false,
                                 merchantAutoWatchActive = false,
                                 merchantAutoWatchStatus = null,
                             )
@@ -1763,16 +1881,18 @@ class TapSettleController(
                         return@launch
                     }
 
-                    if (TapSettleStateMachine.canMarkPaid(receipt, minExpectedAtomic)) {
+                    if (TapSettleStateMachine.canMarkPaid(receipt, requiredMinAtomic)) {
                         val submitted = TapSettleStateMachine.transition(latest, PaymentStage.SUBMITTED).copy(
                             signature = sig,
+                            settledMint = settledMint,
                             explorerUrl = receipt.explorerUrl.ifBlank { cluster.explorerTxUrl(sig) },
                         )
                         val confirmed = TapSettleStateMachine.transition(submitted, PaymentStage.CONFIRMED)
                         val paid = TapSettleStateMachine.transition(confirmed, PaymentStage.PAID).copy(
                             verifyResult = receipt,
+                            settledMint = settledMint,
                             explorerUrl = receipt.explorerUrl.ifBlank { cluster.explorerTxUrl(sig) },
-                            statusMessage = buildPaidMessage(expectedMint, receipt.receivedAtomic),
+                            statusMessage = buildPaidMessage(settledMint, receipt.receivedAtomic),
                         )
                         NdefInvoiceStore.clear()
                         _state.update {
@@ -1786,16 +1906,60 @@ class TapSettleController(
                         persistPaidInvoice(
                             paid = paid,
                             cluster = cluster,
-                            expectedMint = expectedMint,
+                            expectedMint = settledMint,
                             receivedAtomic = receipt.receivedAtomic,
                             slot = receipt.slot,
                         )
-                        announcePaidSoundbox(paid, expectedMint, receipt.receivedAtomic)
+                        announcePaidSoundbox(paid, settledMint, receipt.receivedAtomic)
                         return@launch
                     } else if (receipt.status == VerifyReceiptStatus.UNDERPAID) {
+                        val receivedLabel = TapSettleStateMachine.formatSettlementAmount(receipt.receivedAtomic, isSol)
+                        val shortfallLabel = TapSettleStateMachine.formatSettlementAmount(receipt.shortfallAtomic, isSol)
+                        val submitted = TapSettleStateMachine.transition(latest, PaymentStage.SUBMITTED).copy(
+                            signature = sig,
+                            settledMint = settledMint,
+                            explorerUrl = receipt.explorerUrl.ifBlank { cluster.explorerTxUrl(sig) },
+                        )
+                        val confirmed = TapSettleStateMachine.transition(submitted, PaymentStage.CONFIRMED)
+                        val underpaid = TapSettleStateMachine.transition(confirmed, PaymentStage.UNDERPAID).copy(
+                            verifyResult = receipt,
+                            settledMint = settledMint,
+                            statusMessage = "Customer payment confirmed on-chain but underpaid (received $receivedLabel, shortfall $shortfallLabel).",
+                        )
+                        NdefInvoiceStore.clear()
                         _state.update {
-                            it.copy(merchantAutoWatchStatus = "Incoming tx underpaid — still listening…")
+                            it.copy(
+                                invoice = underpaid,
+                                nfcBroadcastActive = false,
+                                merchantAutoWatchActive = false,
+                                merchantAutoWatchStatus = "Underpayment detected on-chain",
+                            )
                         }
+                        if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = true)
+                        return@launch
+                    } else if (receipt.status == VerifyReceiptStatus.FAILED) {
+                        val submitted = TapSettleStateMachine.transition(latest, PaymentStage.SUBMITTED).copy(
+                            signature = sig,
+                            settledMint = settledMint,
+                            explorerUrl = receipt.explorerUrl.ifBlank { cluster.explorerTxUrl(sig) },
+                        )
+                        val failed = TapSettleStateMachine.transition(submitted, PaymentStage.FAILED).copy(
+                            verifyResult = receipt,
+                            settledMint = settledMint,
+                            statusMessage = receipt.reason?.takeIf { it.isNotBlank() }
+                                ?: "Customer transaction failed on-chain (no funds received).",
+                        )
+                        NdefInvoiceStore.clear()
+                        _state.update {
+                            it.copy(
+                                invoice = failed,
+                                nfcBroadcastActive = false,
+                                merchantAutoWatchActive = false,
+                                merchantAutoWatchStatus = "Failed payment detected on-chain",
+                            )
+                        }
+                        if (_state.value.soundboxEnabled) soundbox?.announceAlert(isUnderpaid = false)
+                        return@launch
                     }
                 } else {
                     _state.update { state ->
@@ -2573,6 +2737,29 @@ class TapSettleController(
         return String.format(Locale.US, "%.2f", amount).trimEnd('0').trimEnd('.')
     }
 
+    private fun computeDevnetSolMinLamports(targetUsdcAtomic: String): String? {
+        val rates = _state.value.rates ?: return null
+        val solUsd = rates.solRates[FiatCurrency.USD] ?: return null
+        if (!solUsd.isFinite() || solUsd <= 0.0) return null
+        val usdcUsd = rates.usdcRates[FiatCurrency.USD]?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        val atomicBd = targetUsdcAtomic.trim().toBigDecimalOrNull() ?: return null
+        if (atomicBd <= BigDecimal.ZERO) return null
+        val targetUsd = atomicBd
+            .movePointLeft(TapSettleStateMachine.USDC_DECIMALS)
+            .multiply(BigDecimal.valueOf(usdcUsd))
+        val exactLamports = targetUsd
+            .divide(BigDecimal.valueOf(solUsd), 12, RoundingMode.HALF_UP)
+            .movePointRight(9)
+            .setScale(0, RoundingMode.CEILING)
+            .toBigInteger()
+        // Allow up to 2% live FX drift between buyer quote and merchant watch evaluation.
+        val floorLamports = exactLamports
+            .multiply(BigInteger.valueOf(98L))
+            .divide(BigInteger.valueOf(100L))
+            .max(BigInteger.ONE)
+        return floorLamports.toString()
+    }
+
     private fun parseUsdcInputToAtomic(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
@@ -2597,8 +2784,8 @@ class TapSettleController(
     private companion object {
         const val VERIFY_POLL_INTERVAL_MS = 2_000L
         const val MAX_VERIFY_ATTEMPTS = 15
-        const val MERCHANT_WATCH_POLL_INTERVAL_MS = 3_500L
-        const val MAX_MERCHANT_WATCH_ATTEMPTS = 60
+        const val MERCHANT_WATCH_POLL_INTERVAL_MS = 2_000L
+        const val MAX_MERCHANT_WATCH_ATTEMPTS = 120
         const val PREFS_NAME = "solvelt_tapsettle_prefs"
         const val KEY_SOUNDBOX_ENABLED = "soundbox_enabled"
         const val KEY_HIDE_BUYER_BALANCES = "hide_buyer_balances"

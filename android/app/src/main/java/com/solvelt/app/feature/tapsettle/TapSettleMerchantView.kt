@@ -288,6 +288,7 @@ internal fun MerchantModeContent(
                     uiState = uiState,
                     onRetryVerify = onRetryVerify,
                     onResetInvoice = onResetInvoice,
+                    onResumeListening = onToggleMerchantAutoWatch,
                 )
             }
         }
@@ -1844,7 +1845,7 @@ private fun MerchantActiveInvoiceView(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (invoice.cluster == ClusterConfig.DEVNET) {
-                            "Test Self-Pay (Devnet)"
+                            "Simulate Customer Pay (Devnet)"
                         } else {
                             "Pay on This Device"
                         },
