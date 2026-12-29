@@ -268,4 +268,19 @@ class TapSettleStateMachineTest {
         assertEquals(5000, maxTax.taxRateBps)
         assertEquals(0.0, maxTax.grossTotalFiat, 1e-6)
     }
+
+    @Test
+    fun tapSettleModeLabelsAndRoleDefaultsMatchPersonalVsMerchant() {
+        assertEquals("Collect POS", TapSettleMode.MERCHANT.label)
+        assertEquals("Pay Checkout", TapSettleMode.BUYER.label)
+
+        val defaultState = TapSettleUiState()
+        assertEquals(TapSettleMode.BUYER, defaultState.activeMode)
+        assertFalse(defaultState.isMerchantAccount)
+        assertFalse(defaultState.hideBuyerBalances)
+        assertTrue(defaultState.savedWalletsForCluster.isEmpty())
+
+        assertEquals(TapSettleMode.BUYER, defaultTapSettleMode(isMerchantAccount = false))
+        assertEquals(TapSettleMode.MERCHANT, defaultTapSettleMode(isMerchantAccount = true))
+    }
 }

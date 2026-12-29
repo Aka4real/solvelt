@@ -2,6 +2,7 @@ import {
   ATTRIBUTION,
   DEFAULT_FIAT_CURRENCIES,
   SOL_MINT,
+  USDC_MINT_MAINNET,
   getRegulatedStablecoinIssuer,
   isValidBase58Address,
   redactErrorMessage,
@@ -255,6 +256,7 @@ export interface LiquidTokenItem {
   balanceRaw: string | null;
   priceUsd: string | null;
   valueUsd: string | null;
+  h24PriceChangePercentage: string | null;
   totalReserveInUsd: string | null;
   coingeckoCoinId: string | null;
 }
@@ -306,7 +308,7 @@ export async function fetchMainnetLiquidTokens(
     try {
       const priceRes = await fetchCgJson<OnchainSimplePriceResponse>(
         env,
-        `/onchain/simple/networks/solana/token_price/${encodeURIComponent(mintsToPrice.join(","))}?include_total_reserve_in_usd=true`,
+        `/onchain/simple/networks/solana/token_price/${encodeURIComponent(mintsToPrice.join(","))}?include_total_reserve_in_usd=true&include_24hr_price_change=true`,
       );
       priceAttrs = priceRes.data?.attributes ?? {};
     } catch {
@@ -316,6 +318,7 @@ export async function fetchMainnetLiquidTokens(
 
   const tokenPrices = priceAttrs.token_prices ?? {};
   const reservesByMint = priceAttrs.total_reserve_in_usd ?? {};
+  const changesByMint = priceAttrs.h24_price_change_percentage ?? {};
 
   const tokens: LiquidTokenItem[] = rawList.map((item) => {
     const isNative = item.token_type === "native" || !item.address;
@@ -324,6 +327,8 @@ export async function fetchMainnetLiquidTokens(
     const resolvedBalance = resolveTokenBalance(item.balance, item.balance_raw, decimals);
     const priceUsd = tokenPrices[mint] ?? item.price_usd ?? null;
     const totalReserveInUsd = reservesByMint[mint] ?? item.total_reserve_in_usd ?? null;
+    const h24PriceChangePercentage =
+      item.h24_price_change_percentage ?? changesByMint[mint] ?? null;
 
     let valueUsd = item.value_usd ?? null;
     if (!valueUsd && priceUsd) {
@@ -344,6 +349,7 @@ export async function fetchMainnetLiquidTokens(
       balanceRaw: item.balance_raw ?? null,
       priceUsd,
       valueUsd,
+      h24PriceChangePercentage,
       totalReserveInUsd,
       coingeckoCoinId: item.coingecko_coin_id ?? null,
     };
@@ -871,6 +877,122 @@ export async function fetchWalletPulse(env: Env, addr: string): Promise<WalletPu
     },
     holdings,
   };
+}
+
+function isFiniteChangeString(raw: string | number | null | undefined): boolean {
+  if (raw === null || raw === undefined) return false;
+  if (typeof raw === "number") return Number.isFinite(raw);
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && Number.isFinite(Number(trimmed));
+}
+
+function formatChangeString(raw: string | number): string {
+  const num = typeof raw === "number" ? raw : Number(raw.trim());
+  if (!Number.isFinite(num)) return "";
+  return String(Number(num.toFixed(4)));
+}
+
+/**
+ * Backfills missing or non-finite `h24PriceChangePercentage` on Solana wallet holdings via
+ * `/simple/price` (for native SOL / USDC) and batched `/onchain/simple/networks/solana/token_price`
+ * calls (<= 20 mints per batch, strictly `solana`). Non-fatal on partial upstream errors.
+ */
+export async function enrichHoldings24hChanges(
+  env: Env,
+  holdings: NormalizedWalletHolding[],
+): Promise<NormalizedWalletHolding[]> {
+  if (holdings.length === 0) return holdings;
+
+  const missing = holdings.filter((h) => !isFiniteChangeString(h.h24PriceChangePercentage));
+  if (missing.length === 0) return holdings;
+
+  const needsSimpleIds = new Set<string>();
+  const splMintsSet = new Set<string>();
+
+  for (const h of missing) {
+    const isNativeSol =
+      h.tokenType === "native" || h.mint === SOL_MINT || h.coingeckoCoinId === "solana";
+    const isUsdc = h.mint === USDC_MINT_MAINNET || h.coingeckoCoinId === "usd-coin";
+    if (isNativeSol) {
+      needsSimpleIds.add("solana");
+    } else if (isUsdc) {
+      needsSimpleIds.add("usd-coin");
+    } else if (h.mint) {
+      splMintsSet.add(h.mint);
+    }
+  }
+
+  const simpleChanges = new Map<string, string>();
+  const onchainChanges = new Map<string, string>();
+
+  const tasks: Promise<void>[] = [];
+
+  if (needsSimpleIds.size > 0) {
+    const ids = Array.from(needsSimpleIds).sort();
+    tasks.push(
+      fetchCgJson<Record<string, { usd_24h_change?: number } | undefined>>(
+        env,
+        `/simple/price?ids=${encodeURIComponent(ids.join(","))}&vs_currencies=usd&include_24hr_change=true`,
+      )
+        .then((res) => {
+          for (const id of ids) {
+            const val = res?.[id]?.usd_24h_change;
+            if (isFiniteChangeString(val)) {
+              simpleChanges.set(id, formatChangeString(val as number));
+            }
+          }
+        })
+        .catch(() => {
+          // Non-fatal fallback; keep null if CoinGecko simple price is unavailable.
+        }),
+    );
+  }
+
+  const splMints = Array.from(splMintsSet);
+  const BATCH_SIZE = 20;
+  for (let i = 0; i < splMints.length; i += BATCH_SIZE) {
+    const batch = splMints.slice(i, i + BATCH_SIZE);
+    tasks.push(
+      fetchCgJson<OnchainSimplePriceResponse>(
+        env,
+        `/onchain/simple/networks/solana/token_price/${encodeURIComponent(batch.join(","))}?include_24hr_price_change=true`,
+      )
+        .then((res) => {
+          const map = res.data?.attributes?.h24_price_change_percentage ?? {};
+          for (const mint of batch) {
+            const rawVal = map[mint] as string | number | null | undefined;
+            if (isFiniteChangeString(rawVal)) {
+              onchainChanges.set(mint, formatChangeString(rawVal as string | number));
+            }
+          }
+        })
+        .catch(() => {
+          // Non-fatal fallback; continue with other batches.
+        }),
+    );
+  }
+
+  await Promise.allSettled(tasks);
+
+  return holdings.map((h) => {
+    if (isFiniteChangeString(h.h24PriceChangePercentage)) {
+      return h;
+    }
+    const isNativeSol =
+      h.tokenType === "native" || h.mint === SOL_MINT || h.coingeckoCoinId === "solana";
+    const isUsdc = h.mint === USDC_MINT_MAINNET || h.coingeckoCoinId === "usd-coin";
+
+    let backfilled: string | null = null;
+    if (isNativeSol) {
+      backfilled = simpleChanges.get("solana") ?? onchainChanges.get(h.mint) ?? null;
+    } else if (isUsdc) {
+      backfilled = simpleChanges.get("usd-coin") ?? onchainChanges.get(h.mint) ?? null;
+    } else {
+      backfilled = onchainChanges.get(h.mint) ?? null;
+    }
+
+    return backfilled !== null ? { ...h, h24PriceChangePercentage: backfilled } : h;
+  });
 }
 
 interface RawRwaMarketItem {

@@ -12,6 +12,8 @@ data class PersistedAccountSnapshot(
     val expiresAt: String = "",
     val user: UserProfile = UserProfile(),
     val merchant: MerchantProfile = MerchantProfile(),
+    val wallets: List<SavedWallet> = emptyList(),
+    val preferences: AccountPreferences = AccountPreferences(),
 )
 
 interface AccountPersistence {
@@ -72,6 +74,8 @@ class AccountSessionStore(
         expiresAt: String,
         user: UserProfile,
         merchant: MerchantProfile,
+        wallets: List<SavedWallet> = emptyList(),
+        preferences: AccountPreferences = AccountPreferences(),
     ) {
         val snapshot = PersistedAccountSnapshot(
             mode = MODE_AUTHENTICATED,
@@ -79,6 +83,8 @@ class AccountSessionStore(
             expiresAt = expiresAt,
             user = user,
             merchant = merchant,
+            wallets = wallets,
+            preferences = preferences,
         )
         runCatching { persistence.saveRaw(json.encodeToString(snapshot)) }
     }
@@ -86,6 +92,8 @@ class AccountSessionStore(
     fun saveGuest(
         user: UserProfile,
         merchant: MerchantProfile,
+        wallets: List<SavedWallet> = emptyList(),
+        preferences: AccountPreferences = AccountPreferences(),
     ) {
         val snapshot = PersistedAccountSnapshot(
             mode = MODE_GUEST,
@@ -93,6 +101,8 @@ class AccountSessionStore(
             expiresAt = "",
             user = user,
             merchant = merchant,
+            wallets = wallets,
+            preferences = preferences,
         )
         runCatching { persistence.saveRaw(json.encodeToString(snapshot)) }
     }

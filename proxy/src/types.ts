@@ -48,6 +48,42 @@ export type AccountRole = "personal" | "merchant" | "both";
 
 export type AuthProvider = "email" | "wallet" | "both";
 
+export type MerchantTier = "commercial" | "personal";
+
+export type WalletClusterWire = "devnet" | "mainnet-beta";
+
+export interface UserWalletDto {
+  id: string;
+  cluster: WalletClusterWire;
+  address: string;
+  label: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccountPreferencesDto {
+  defaultCurrency: string;
+  defaultSlippageBps: number;
+  autoWatchPayments: boolean;
+  cloudReceiptsEnabled: boolean;
+  requireConfirmHighValue: boolean;
+  hideBalancesByDefault: boolean;
+  soundboxEnabled: boolean;
+  notifyPaymentConfirmed: boolean;
+  notifyFraudAlerts: boolean;
+  notifyWatchlistMovers: boolean;
+  notifySecurityAlerts: boolean;
+}
+
+export interface AccountSessionInfoDto {
+  id: string;
+  deviceLabel: string;
+  createdAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
 export interface UserProfileDto {
   id: string;
   email: string | null;
@@ -67,6 +103,7 @@ export interface UserProfileDto {
 
 export interface MerchantProfileDto {
   userId: string;
+  merchantTier: MerchantTier;
   businessName: string;
   businessCategory: string;
   businessAddress: string;
@@ -91,6 +128,8 @@ export interface AuthResponseDto {
   isNewUser: boolean;
   user: UserProfileDto;
   merchant: MerchantProfileDto;
+  wallets: UserWalletDto[];
+  preferences: AccountPreferencesDto;
 }
 
 export interface WalletNonceResponseDto {

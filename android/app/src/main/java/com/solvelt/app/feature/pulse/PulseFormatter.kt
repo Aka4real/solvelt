@@ -1,5 +1,8 @@
 package com.solvelt.app.feature.pulse
 
+import com.solvelt.app.core.network.LiquidTokenDto
+import com.solvelt.app.core.network.PulseHoldingDto
+import com.solvelt.app.core.network.TopCryptoMoverDto
 import com.solvelt.app.core.solana.SolanaPda
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -152,6 +155,89 @@ object PulseFormatter {
             roundingMode = RoundingMode.DOWN
         }
         return formatter.format(parsed)
+    }
+
+    private const val NON_DUST_USD_THRESHOLD = 0.01
+
+    /**
+     * Resolves the top crypto mover consistently across Pulse Hub and the Glance widget:
+     * 1) Prefer server-provided [existingMover] when valid and finite.
+     * 2) Otherwise scan Mainnet [holdings], preferring non-dust (`valueUsd >= 0.01`) entries
+     *    by largest `|h24PriceChangePercentage|`; fall back to any holding with finite 24h change.
+     * 3) If still null (e.g. Devnet wallet with no Mainnet balances), derive the live mover
+     *    from [devnetTokens] using `h24PriceChangePercentage`.
+     */
+    fun resolveTopCryptoMover(
+        existingMover: TopCryptoMoverDto?,
+        holdings: List<PulseHoldingDto>,
+        devnetTokens: List<LiquidTokenDto> = emptyList(),
+    ): TopCryptoMoverDto? {
+        if (
+            existingMover != null &&
+            existingMover.mint.isNotBlank() &&
+            existingMover.symbol.isNotBlank() &&
+            existingMover.change24hPct.isFinite()
+        ) {
+            return existingMover
+        }
+
+        val holdingCandidates = holdings.mapNotNull { h ->
+            val mint = h.mint.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val pct = h.h24PriceChangePercentage?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                ?: return@mapNotNull null
+            val valueUsd = h.valueUsd?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val symbol = h.symbol.trim().ifBlank { h.name.trim().ifBlank { mint.take(4) } }
+            val name = h.name.trim().ifBlank { symbol }
+            Triple(
+                TopCryptoMoverDto(
+                    mint = mint,
+                    symbol = symbol,
+                    name = name,
+                    change24hPct = pct,
+                    priceUsd = h.priceUsd?.trim()?.takeIf { it.isNotEmpty() },
+                    valueUsd = h.valueUsd?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+                valueUsd,
+                abs(pct),
+            )
+        }
+
+        pickTopMoverCandidate(holdingCandidates)?.let { return it }
+
+        val devnetCandidates = devnetTokens.mapNotNull { token ->
+            val mint = token.mint.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val pct = token.h24PriceChangePercentage?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                ?: return@mapNotNull null
+            val valueUsd = token.valueUsd?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val symbol = token.symbol.trim().ifBlank { token.name.trim().ifBlank { mint.take(4) } }
+            val name = token.name.trim().ifBlank { symbol }
+            Triple(
+                TopCryptoMoverDto(
+                    mint = mint,
+                    symbol = symbol,
+                    name = name,
+                    change24hPct = pct,
+                    priceUsd = token.priceUsd?.trim()?.takeIf { it.isNotEmpty() },
+                    valueUsd = token.valueUsd?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+                valueUsd,
+                abs(pct),
+            )
+        }
+
+        return pickTopMoverCandidate(devnetCandidates)
+    }
+
+    private fun pickTopMoverCandidate(
+        candidates: List<Triple<TopCryptoMoverDto, Double?, Double>>,
+    ): TopCryptoMoverDto? {
+        if (candidates.isEmpty()) return null
+        val nonDust = candidates.filter { it.second != null && it.second!! >= NON_DUST_USD_THRESHOLD }
+        val pool = if (nonDust.isNotEmpty()) nonDust else candidates
+        return pool.maxWithOrNull(
+            compareBy<Triple<TopCryptoMoverDto, Double?, Double>> { it.third }
+                .thenBy { it.second ?: Double.NEGATIVE_INFINITY },
+        )?.first
     }
 
     fun isPulseHomeUri(rawUri: String?): Boolean {

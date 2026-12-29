@@ -553,6 +553,7 @@ private fun OnboardingWizardContent(
     ) { step ->
         when (step) {
             OnboardingStep.ROLE_SELECTION -> {
+                val isMerchantSelected = uiState.selectedOnboardingRole != AccountRole.PERSONAL
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         text = "How will you use SolVelt?",
@@ -560,66 +561,28 @@ private fun OnboardingWizardContent(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Choose your primary profile. If you sell goods or services, we'll register your business details so they appear automatically on invoices and receipts.",
+                        text = "Start as a Personal User to pay & scan right away, or unlock a Merchant Account to collect USDC/SOL via TapSettle POS.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    AccountRole.entries.forEach { role ->
-                        val selected = uiState.selectedOnboardingRole == role
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !uiState.isBusy) { onSelectOnboardingRole(role) },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = role.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text(
-                                        text = role.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (selected) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    ) {
-                                        Text(
-                                            text = "✓",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    OnboardingSelectionCard(
+                        title = "Personal User (Pay & Explore)",
+                        badgeText = "PAYER",
+                        subtitle = "Pay merchants in USDC or SOL, inspect tokens with LensRug, and track your Pulse portfolio without POS terminal clutter.",
+                        selected = !isMerchantSelected,
+                        enabled = !uiState.isBusy,
+                        onClick = { onSelectOnboardingRole(AccountRole.PERSONAL) },
+                    )
+
+                    OnboardingSelectionCard(
+                        title = "Merchant Account (Collect Payments)",
+                        badgeText = "POS",
+                        subtitle = "Unlock TapSettle POS to charge customers, issue invoices & verified PNG receipts, and choose Commercial or Personal tier.",
+                        selected = isMerchantSelected,
+                        enabled = !uiState.isBusy,
+                        onClick = { onSelectOnboardingRole(AccountRole.BOTH) },
+                    )
 
                     Button(
                         onClick = onProceedFromRoleSelection,
@@ -630,7 +593,11 @@ private fun OnboardingWizardContent(
                             .height(52.dp),
                     ) {
                         Text(
-                            text = "Continue →",
+                            text = if (isMerchantSelected) {
+                                "Continue to Profile & Merchant Setup →"
+                            } else {
+                                "Continue as Personal User →"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                         )
@@ -653,7 +620,7 @@ private fun OnboardingWizardContent(
 
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
@@ -679,7 +646,7 @@ private fun OnboardingWizardContent(
                             text = if (uiState.selectedOnboardingRole == AccountRole.PERSONAL) {
                                 "Finish Setup →"
                             } else {
-                                "Save & Register Business →"
+                                "Save & Choose Merchant Tier →"
                             },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
@@ -691,19 +658,35 @@ private fun OnboardingWizardContent(
             OnboardingStep.MERCHANT_REGISTRATION -> {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Register Merchant Business",
+                        text = "Set Up Merchant Account",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "These business details appear on your TapSettle POS invoices, buyer checkout sheets, and verified 1080×1350 PNG receipts.",
+                        text = "Choose Commercial or Personal Merchant mode. These details power your TapSettle POS invoices, buyer checkout sheets, and 1080×1350 PNG receipts.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
+                    Text(
+                        text = "Merchant Tier",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    MerchantTier.entries.forEach { tier ->
+                        OnboardingSelectionCard(
+                            title = tier.title,
+                            badgeText = if (tier == MerchantTier.COMMERCIAL) "BUSINESS" else "SOLO",
+                            subtitle = tier.subtitle,
+                            selected = uiState.merchantDraft.merchantTier == tier,
+                            enabled = !uiState.isBusy,
+                            onClick = { onMerchantDraftChange { it.copy(merchantTier = tier) } },
+                        )
+                    }
+
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
@@ -740,13 +723,114 @@ private fun OnboardingWizardContent(
                         )
                     }
 
-                    TextButton(
-                        onClick = onSkipMerchantOnboarding,
-                        enabled = !uiState.isBusy,
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
                     ) {
-                        Text("Skip for Now (Set up later in Settings)")
+                        if (uiState.onboardingOverrideOpen) {
+                            TextButton(
+                                onClick = onCancelOnboardingOverride,
+                                enabled = !uiState.isBusy,
+                            ) {
+                                Text("Cancel")
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        TextButton(
+                            onClick = onSkipMerchantOnboarding,
+                            enabled = !uiState.isBusy,
+                        ) {
+                            Text("Skip for Now (Set up later in Settings)")
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingSelectionCard(
+    title: String,
+    badgeText: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (selected) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) {
+                    Text(
+                        text = "✓",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
                 }
             }
         }

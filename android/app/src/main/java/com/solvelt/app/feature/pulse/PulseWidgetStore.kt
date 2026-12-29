@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.network.SgtCheckResponseDto
 import com.solvelt.app.core.network.WalletPulseResponseDto
 import kotlinx.coroutines.flow.Flow
@@ -125,8 +126,14 @@ object PulseWidgetStore {
         pulse: WalletPulseResponseDto,
         sgt: SgtCheckResponseDto?,
         sgtChecked: Boolean,
+        devnetTokens: List<LiquidTokenDto> = emptyList(),
     ): PulseWidgetSnapshot {
-        val cryptoPrice = pulse.topCryptoMover?.priceUsd?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        val resolvedCryptoMover = PulseFormatter.resolveTopCryptoMover(
+            existingMover = pulse.topCryptoMover,
+            holdings = pulse.holdings,
+            devnetTokens = devnetTokens,
+        )
+        val cryptoPrice = resolvedCryptoMover?.priceUsd?.toDoubleOrNull()?.takeIf { it.isFinite() }
         return PulseWidgetSnapshot(
             walletAddress = walletAddress,
             skrHandle = pulse.skrHandle,
@@ -138,10 +145,10 @@ object PulseWidgetStore {
             pnlAvailable = pulse.pnl.available,
             realizedPnlUsd = pulse.pnl.realizedUsd(),
             unrealizedPnlUsd = pulse.pnl.unrealizedUsd(),
-            topCryptoSymbol = pulse.topCryptoMover?.symbol,
-            topCryptoName = pulse.topCryptoMover?.name,
-            topCryptoMint = pulse.topCryptoMover?.mint,
-            topCryptoChangePct = pulse.topCryptoMover?.change24hPct,
+            topCryptoSymbol = resolvedCryptoMover?.symbol,
+            topCryptoName = resolvedCryptoMover?.name,
+            topCryptoMint = resolvedCryptoMover?.mint,
+            topCryptoChangePct = resolvedCryptoMover?.change24hPct,
             topCryptoPriceUsd = cryptoPrice,
             topRwaSymbol = pulse.topRwaMover?.symbol,
             topRwaName = pulse.topRwaMover?.name,

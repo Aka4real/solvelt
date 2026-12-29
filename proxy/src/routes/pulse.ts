@@ -2,9 +2,12 @@ import { Hono } from "hono";
 import { ATTRIBUTION, isValidBase58Address } from "../constants.js";
 import {
   CoinGeckoApiError,
+  enrichHoldings24hChanges,
   fetchCatalystInsight,
   fetchTopRwaMover,
   fetchWalletPulse,
+  getRwaWhitelist,
+  type NormalizedWalletHolding,
 } from "../services/coingecko.js";
 import { getPrimarySkrHandle } from "../services/identity.js";
 import type { Env } from "../types.js";
@@ -12,6 +15,62 @@ import type { Env } from "../types.js";
 export const pulseRoutes = new Hono<{ Bindings: Env }>();
 
 const PULSE_CACHE_TTL_SECONDS = 300;
+const DUST_VALUE_USD_THRESHOLD = 0.01;
+
+function selectTopCryptoMover(
+  holdings: NormalizedWalletHolding[],
+  rwaByMint: Record<string, unknown> | null,
+): {
+  mint: string;
+  symbol: string;
+  name: string;
+  change24hPct: number;
+  priceUsd: string | null;
+  valueUsd: string | null;
+} | null {
+  const candidates: Array<{
+    holding: NormalizedWalletHolding;
+    pct: number;
+    isNonDust: boolean;
+    isRwa: boolean;
+  }> = [];
+
+  for (const h of holdings) {
+    if (h.h24PriceChangePercentage === null || h.h24PriceChangePercentage.trim() === "") {
+      continue;
+    }
+    const pct = Number(h.h24PriceChangePercentage);
+    if (!Number.isFinite(pct)) continue;
+
+    const valNum = h.valueUsd !== null && h.valueUsd.trim() !== "" ? Number(h.valueUsd) : NaN;
+    const isNonDust = Number.isFinite(valNum) && valNum >= DUST_VALUE_USD_THRESHOLD;
+    const isRwa = Boolean(rwaByMint && Object.prototype.hasOwnProperty.call(rwaByMint, h.mint));
+    candidates.push({ holding: h, pct, isNonDust, isRwa });
+  }
+
+  if (candidates.length === 0) return null;
+
+  const nonDust = candidates.filter((c) => c.isNonDust);
+  const valuePool = nonDust.length > 0 ? nonDust : candidates;
+  const cryptoPool = valuePool.filter((c) => !c.isRwa);
+  const pool = cryptoPool.length > 0 ? cryptoPool : valuePool;
+
+  let best = pool[0];
+  for (let i = 1; i < pool.length; i++) {
+    if (Math.abs(pool[i].pct) > Math.abs(best.pct)) {
+      best = pool[i];
+    }
+  }
+
+  return {
+    mint: best.holding.mint,
+    symbol: best.holding.symbol,
+    name: best.holding.name,
+    change24hPct: best.pct,
+    priceUsd: best.holding.priceUsd,
+    valueUsd: best.holding.valueUsd,
+  };
+}
 
 pulseRoutes.get("/v1/wallet/:addr/pulse", async (c) => {
   const addr = c.req.param("addr")?.trim() ?? "";
@@ -19,7 +78,7 @@ pulseRoutes.get("/v1/wallet/:addr/pulse", async (c) => {
     return c.json({ error: "Invalid Solana wallet address" }, 400);
   }
 
-  const cacheKey = `pulse:solana:v2:${addr}`;
+  const cacheKey = `pulse:solana:v3:${addr}`;
   try {
     const cached = await c.env.SOLVELT_KV?.get<Record<string, unknown>>(cacheKey, "json");
     if (cached && cached.walletAddress) {
@@ -36,37 +95,24 @@ pulseRoutes.get("/v1/wallet/:addr/pulse", async (c) => {
       fetchTopRwaMover(c.env),
     ]);
 
-    let topCryptoMover: {
-      mint: string;
-      symbol: string;
-      name: string;
-      change24hPct: number;
-      priceUsd: string | null;
-      valueUsd: string | null;
-    } | null = null;
+    const [enrichedHoldings, rwaWhitelist] = await Promise.all([
+      enrichHoldings24hChanges(c.env, pulse.holdings),
+      getRwaWhitelist(c.env).catch(() => null),
+    ]);
 
-    for (const h of pulse.holdings) {
-      const pct = h.h24PriceChangePercentage ? Number(h.h24PriceChangePercentage) : NaN;
-      if (!Number.isFinite(pct)) continue;
-      if (!topCryptoMover || Math.abs(pct) > Math.abs(topCryptoMover.change24hPct)) {
-        topCryptoMover = {
-          mint: h.mint,
-          symbol: h.symbol,
-          name: h.name,
-          change24hPct: pct,
-          priceUsd: h.priceUsd,
-          valueUsd: h.valueUsd,
-        };
-      }
-    }
+    const topCryptoMover = selectTopCryptoMover(
+      enrichedHoldings,
+      rwaWhitelist?.byMint ?? null,
+    );
 
-    const coinIds = pulse.holdings
+    const coinIds = enrichedHoldings
       .map((h) => h.coingeckoCoinId)
       .filter((id): id is string => Boolean(id));
     const catalyst = await fetchCatalystInsight(c.env, coinIds);
 
     const payload = {
       ...pulse,
+      holdings: enrichedHoldings,
       skrHandle,
       topCryptoMover,
       topRwaMover,

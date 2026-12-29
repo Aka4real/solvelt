@@ -69,11 +69,36 @@ class PulseController(
                     }
                 } else {
                     devnetJob?.cancel()
+                    val currentPulse = _state.value.pulse
+                    val currentPubkey = extractPubkey(wallet.state.value)
                     _state.update {
                         it.copy(
                             devnetTokens = emptyList(),
                             devnetTokensLoading = false,
                         )
+                    }
+                    if (currentPubkey != null && currentPulse != null && currentPulse.topCryptoMover == null) {
+                        val currentState = _state.value
+                        val updatedSnapshot = PulseWidgetStore.fromNetworkResponses(
+                            walletAddress = currentPubkey,
+                            pulse = currentPulse,
+                            sgt = if (currentState.sgtChecked) {
+                                com.solvelt.app.core.network.SgtCheckResponseDto(
+                                    wallet = currentPubkey,
+                                    hasSgt = currentState.hasSgt,
+                                    mintCount = currentState.sgtMintCount,
+                                )
+                            } else {
+                                null
+                            },
+                            sgtChecked = currentState.sgtChecked,
+                            devnetTokens = emptyList(),
+                        )
+                        _state.update { it.copy(cachedSnapshot = updatedSnapshot) }
+                        runCatching {
+                            PulseWidgetStore.saveSnapshot(appContext, updatedSnapshot)
+                            PulseGlanceWidget().updateAll(appContext)
+                        }
                     }
                 }
             }
@@ -177,10 +202,9 @@ class PulseController(
     }
 
     private fun loadPulseForWallet(pubkey: String) {
-        if (wallet.cluster.value == ClusterConfig.DEVNET) {
-            loadDevnetBalances(pubkey)
-        } else {
-            devnetJob?.cancel()
+        val isDevnet = wallet.cluster.value == ClusterConfig.DEVNET
+        devnetJob?.cancel()
+        if (!isDevnet) {
             _state.update {
                 if (it.devnetTokens.isEmpty() && !it.devnetTokensLoading) {
                     it
@@ -197,6 +221,7 @@ class PulseController(
                     walletAddress = pubkey,
                     loading = !hasCachedOrLive,
                     refreshing = true,
+                    devnetTokensLoading = isDevnet,
                     errorKind = PulseErrorKind.NONE,
                     errorMessage = null,
                 )
@@ -209,17 +234,30 @@ class PulseController(
                     val sgtDeferred = async {
                         runCatching { api.checkSeekerGenesisToken(pubkey) }
                     }
+                    val devnetDeferred = if (isDevnet) {
+                        async { runCatching { api.fetchLiquidTokens(pubkey, ClusterConfig.DEVNET) } }
+                    } else {
+                        null
+                    }
 
                     val sgtOutcome = sgtDeferred.await()
                     val sgtDto = sgtOutcome.getOrNull()
                     val sgtChecked = sgtDto != null
 
                     val pulseDto = pulseDeferred.await()
+                    val devnetOutcome = devnetDeferred?.await()?.getOrNull()
+                    val stillDevnet = wallet.cluster.value == ClusterConfig.DEVNET
+                    val resolvedDevnetTokens = if (stillDevnet) {
+                        devnetOutcome?.tokens ?: _state.value.devnetTokens
+                    } else {
+                        emptyList()
+                    }
                     val snapshot = PulseWidgetStore.fromNetworkResponses(
                         walletAddress = pubkey,
                         pulse = pulseDto,
                         sgt = sgtDto,
                         sgtChecked = sgtChecked,
+                        devnetTokens = resolvedDevnetTokens,
                     )
 
                     _state.update {
@@ -233,6 +271,8 @@ class PulseController(
                             hasSgt = sgtChecked && sgtDto.hasSgt,
                             sgtMintCount = if (sgtChecked) sgtDto.mintCount else 0,
                             sgtUnavailableNote = if (sgtChecked) null else "SGT check temporarily unavailable",
+                            devnetTokens = resolvedDevnetTokens,
+                            devnetTokensLoading = false,
                             errorKind = PulseErrorKind.NONE,
                             errorMessage = null,
                             lastSyncedAt = pulseDto.updatedAt.takeIf { ts -> ts.isNotBlank() },
@@ -252,6 +292,7 @@ class PulseController(
                     it.copy(
                         loading = false,
                         refreshing = false,
+                        devnetTokensLoading = false,
                         errorKind = kind,
                         errorMessage = message,
                     )
@@ -292,11 +333,39 @@ class PulseController(
             try {
                 val res = api.fetchLiquidTokens(pubkey, ClusterConfig.DEVNET)
                 if (extractPubkey(wallet.state.value) == pubkey && wallet.cluster.value == ClusterConfig.DEVNET) {
+                    val currentState = _state.value
+                    val currentPulse = currentState.pulse
+                    val updatedSnapshot = if (currentPulse != null) {
+                        PulseWidgetStore.fromNetworkResponses(
+                            walletAddress = pubkey,
+                            pulse = currentPulse,
+                            sgt = if (currentState.sgtChecked) {
+                                com.solvelt.app.core.network.SgtCheckResponseDto(
+                                    wallet = pubkey,
+                                    hasSgt = currentState.hasSgt,
+                                    mintCount = currentState.sgtMintCount,
+                                )
+                            } else {
+                                null
+                            },
+                            sgtChecked = currentState.sgtChecked,
+                            devnetTokens = res.tokens,
+                        )
+                    } else {
+                        null
+                    }
                     _state.update {
                         it.copy(
                             devnetTokens = res.tokens,
                             devnetTokensLoading = false,
+                            cachedSnapshot = updatedSnapshot ?: it.cachedSnapshot,
                         )
+                    }
+                    if (updatedSnapshot != null) {
+                        runCatching {
+                            PulseWidgetStore.saveSnapshot(appContext, updatedSnapshot)
+                            PulseGlanceWidget().updateAll(appContext)
+                        }
                     }
                 }
             } catch (e: CancellationException) {

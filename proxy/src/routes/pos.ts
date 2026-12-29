@@ -251,6 +251,10 @@ posRoutes.get("/v1/pos/liquid-tokens", async (c) => {
 
     const solUsd = rates.usdcRates.usd && rates.solRates.usd ? rates.solRates.usd : null;
     const usdcUsd = rates.usdcRates.usd ?? 1.0;
+    const formatPct = (val: unknown): string | null =>
+      typeof val === "number" && Number.isFinite(val) ? String(Number(val.toFixed(4))) : null;
+    const usdcChange24h = formatPct(rates.usdcRates.usd_24h_change);
+    const solChange24h = formatPct(rates.solRates.usd_24h_change);
 
     const solBalanceStr = rawToDecimalString(lamports.toString(), SOL_DECIMALS);
     const usdcBalanceStr = rawToDecimalString(usdcRaw.toString(), USDC_DECIMALS);
@@ -270,6 +274,7 @@ posRoutes.get("/v1/pos/liquid-tokens", async (c) => {
         balanceRaw: usdcRaw.toString(),
         priceUsd: usdcUsd.toString(),
         valueUsd: usdcValueUsd,
+        h24PriceChangePercentage: usdcChange24h,
         totalReserveInUsd: null,
         coingeckoCoinId: "usd-coin",
       },
@@ -283,6 +288,7 @@ posRoutes.get("/v1/pos/liquid-tokens", async (c) => {
         balanceRaw: lamports.toString(),
         priceUsd: solUsd !== null ? solUsd.toString() : null,
         valueUsd: solValueUsd,
+        h24PriceChangePercentage: solChange24h,
         totalReserveInUsd: null,
         coingeckoCoinId: "solana",
       },

@@ -29,22 +29,20 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -81,6 +81,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -99,12 +100,16 @@ import kotlinx.coroutines.launch
 
 private val LensRugReticleAccent = Color(0xFF9F8CFF)
 private val LensRugEmeraldAccent = Color(0xFF2CE5B5)
+private val LensRugHudScrim = Color(0xBF0A0D16)
+private val LensRugHudBorder = Color.White.copy(alpha = 0.16f)
 
 /**
  * 100% native Compose CameraX scanner (`PreviewView(COMPATIBLE)` + ML Kit Barcode & Text Recognition).
- * Keeps the viewfinder completely unobstructed (only a sleek corner-bracket reticle, live pill, and
- * compact corner torch toggle) and places Paste Mint and Instant Preset controls cleanly below it.
+ * When expanded, all live controls (live pill, circular torch toggle, collapse pill, and bottom
+ * Paste Mint / URL dock) live cleanly inside the rounded 276dp viewfinder frame without overlapping
+ * the targeting reticle. Popular token presets are rendered separately via [PopularTokensContainer].
  */
+@Suppress("UNUSED_PARAMETER")
 @ExperimentalLayoutApi
 @Composable
 fun CameraXScanner(
@@ -133,6 +138,7 @@ fun CameraXScanner(
     var cameraError by remember { mutableStateOf<String?>(null) }
     var torchEnabled by remember { mutableStateOf(false) }
     var hasFlashUnit by remember { mutableStateOf(false) }
+    var retryNonce by remember { mutableIntStateOf(0) }
 
     val latestOnDetected by rememberUpdatedState(onMintDetected)
 
@@ -175,72 +181,81 @@ fun CameraXScanner(
         )
     }
 
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    if (isExpanded && hasCameraPermission && cameraError == null) {
+        LensRugLiveViewfinder(
+            torchEnabled = torchEnabled,
+            hasFlashUnit = hasFlashUnit,
+            retryNonce = retryNonce,
+            onTorchSupportChanged = { supported -> hasFlashUnit = supported },
+            onToggleTorch = { torchEnabled = !torchEnabled },
+            onCollapse = {
+                torchEnabled = false
+                onToggleExpanded(false)
+            },
+            onOpenPasteDialog = onOpenPasteDialog,
+            onMintDetected = { mint -> latestOnDetected(mint, "Live CameraX Scan") },
+            onCameraError = { msg ->
+                torchEnabled = false
+                hasFlashUnit = false
+                cameraError = msg
+            },
+            modifier = modifier,
+        )
+    } else {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "LensRug Optical Scanner",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Scan any token QR, Solana mint, or DEX screen — or pick a popular token.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "LensRug Optical Scanner",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Scan any token QR, Solana mint, or DEX screen — or paste a link.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (isExpanded) {
+                        TextButton(
+                            onClick = { onToggleExpanded(false) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Collapse")
+                        }
+                    }
                 }
-                TextButton(
-                    onClick = { onToggleExpanded(!isExpanded) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(if (isExpanded) "Collapse" else "Open Scanner")
-                }
-            }
 
-            if (isExpanded) {
-                if (hasCameraPermission && cameraError == null) {
-                    LensRugLiveViewfinder(
-                        torchEnabled = torchEnabled,
-                        hasFlashUnit = hasFlashUnit,
-                        onTorchSupportChanged = { supported -> hasFlashUnit = supported },
-                        onToggleTorch = { torchEnabled = !torchEnabled },
-                        onMintDetected = { mint -> latestOnDetected(mint, "Live CameraX Scan") },
-                        onCameraError = { msg ->
-                            torchEnabled = false
-                            hasFlashUnit = false
-                            cameraError = msg
-                        },
-                    )
-                } else {
+                if (isExpanded) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
@@ -249,104 +264,63 @@ fun CameraXScanner(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    cameraError = null
-                                    if (hasCameraPermission) {
-                                        // Trigger recomposition to retry binding CameraX.
-                                        hasCameraPermission = true
-                                    } else {
-                                        permissionLauncher.launch(Manifest.permission.CAMERA)
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(if (hasCameraPermission) "Retry Camera" else "Allow Camera")
+                                OutlinedButton(
+                                    onClick = {
+                                        cameraError = null
+                                        if (hasCameraPermission) {
+                                            retryNonce += 1
+                                        } else {
+                                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                ) {
+                                    Text(if (hasCameraPermission) "Retry Camera" else "Allow Camera", maxLines = 1)
+                                }
+                                Button(
+                                    onClick = onOpenPasteDialog,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                ) {
+                                    Text("Paste Mint / URL", maxLines = 1)
+                                }
                             }
                         }
                     }
-                }
-
-                // Clean action row BELOW the viewfinder — zero overlap with camera or reticle.
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (hasCameraPermission && cameraError == null && hasFlashUnit) {
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         OutlinedButton(
-                            onClick = { torchEnabled = !torchEnabled },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            onClick = onOpenPasteDialog,
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
-                                .weight(0.75f)
-                                .heightIn(min = 44.dp),
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
                         ) {
-                            Text(
-                                text = if (torchEnabled) "Torch ON" else "Torch",
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
+                            Text("Paste Mint / URL", maxLines = 1)
+                        }
+                        Button(
+                            onClick = { onToggleExpanded(true) },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text("Scan New Token", maxLines = 1)
                         }
                     }
-                    Button(
-                        onClick = onOpenPasteDialog,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1.25f)
-                            .heightIn(min = 44.dp),
-                    ) {
-                        Text(
-                            text = "Paste Mint / URL",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
                 }
-            } else {
-                // Compact bar when scanner is collapsed behind an active Conviction Card
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenPasteDialog,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp),
-                    ) {
-                        Text("Paste Mint / URL", maxLines = 1)
-                    }
-                    Button(
-                        onClick = { onToggleExpanded(true) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp),
-                    ) {
-                        Text("Scan New Token", maxLines = 1)
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Popular Tokens",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium,
-                )
-                DemoPresetRow(
-                    activeMint = activeMint,
-                    onSelectPreset = { preset ->
-                        latestOnDetected(preset.mint, "Popular · ${preset.symbol}")
-                    },
-                )
             }
         }
     }
@@ -356,10 +330,14 @@ fun CameraXScanner(
 private fun LensRugLiveViewfinder(
     torchEnabled: Boolean,
     hasFlashUnit: Boolean,
+    retryNonce: Int,
     onTorchSupportChanged: (Boolean) -> Unit,
     onToggleTorch: () -> Unit,
+    onCollapse: () -> Unit,
+    onOpenPasteDialog: () -> Unit,
     onMintDetected: (String) -> Unit,
     onCameraError: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -398,7 +376,7 @@ private fun LensRugLiveViewfinder(
         runCatching { cam.cameraControl.enableTorch(torchEnabled) }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, retryNonce) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
         val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -481,191 +459,343 @@ private fun LensRugLiveViewfinder(
         label = "lensRugBeamY",
     )
 
-    Box(
-        modifier = Modifier
+    Surface(
+        modifier = modifier
             .fillMaxWidth()
-            .height(228.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF0D0F16)),
+            .height(276.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = Color(0xFF0D0F16),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
-        AndroidView(
-            factory = { previewView },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // Subtle vignette, corner-bracket reticle, and soft scan line centered cleanly in viewfinder
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val reticleSide = minOf(size.width, size.height) * 0.56f
-            val left = (size.width - reticleSide) / 2f
-            val top = (size.height - reticleSide) / 2f
-            val reticleRect = Rect(left, top, left + reticleSide, top + reticleSide)
-
-            val vignettePath = Path().apply {
-                fillType = PathFillType.EvenOdd
-                addRect(Rect(0f, 0f, size.width, size.height))
-                addRoundRect(
-                    RoundRect(
-                        rect = reticleRect,
-                        cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
-                    ),
-                )
-            }
-            drawPath(vignettePath, color = Color(0x78090B12))
-
-            // Subtle outline around targeting window
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.16f),
-                topLeft = Offset(left, top),
-                size = Size(reticleSide, reticleSide),
-                cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
-                style = Stroke(width = 1.dp.toPx()),
-            )
-
-            // Animated horizontal scan beam
-            val beamY = top + reticleSide * beamProgress
-            drawLine(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        LensRugEmeraldAccent.copy(alpha = 0.85f),
-                        Color.Transparent,
-                    ),
-                    startX = left + 10.dp.toPx(),
-                    endX = left + reticleSide - 10.dp.toPx(),
-                ),
-                start = Offset(left + 10.dp.toPx(), beamY),
-                end = Offset(left + reticleSide - 10.dp.toPx(), beamY),
-                strokeWidth = 2.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-
-            // Four corner brackets
-            val stroke = 3.dp.toPx()
-            val arm = 20.dp.toPx()
-            val brackets = listOf(
-                listOf(Offset(left, top + arm), Offset(left, top), Offset(left + arm, top)),
-                listOf(Offset(left + reticleSide - arm, top), Offset(left + reticleSide, top), Offset(left + reticleSide, top + arm)),
-                listOf(Offset(left, top + reticleSide - arm), Offset(left, top + reticleSide), Offset(left + arm, top + reticleSide)),
-                listOf(Offset(left + reticleSide - arm, top + reticleSide), Offset(left + reticleSide, top + reticleSide), Offset(left + reticleSide, top + reticleSide - arm)),
-            )
-            brackets.forEach { pts ->
-                val cornerPath = Path().apply {
-                    moveTo(pts[0].x, pts[0].y)
-                    lineTo(pts[1].x, pts[1].y)
-                    lineTo(pts[2].x, pts[2].y)
-                }
-                drawPath(
-                    path = cornerPath,
-                    color = LensRugReticleAccent,
-                    style = Stroke(width = stroke, cap = StrokeCap.Round),
-                )
-            }
-        }
-
-        // Top HUD: compact live badge + optional circular torch toggle
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize()
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xFF0D0F16)),
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Color(0xB30A0D16),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-            ) {
-                Text(
-                    text = "LIVE X-RAY · QR + OCR",
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LensRugEmeraldAccent,
-                    fontWeight = FontWeight.Bold,
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            // Vignette, corner-bracket reticle, and scan beam shifted slightly upward
+            // so the bottom frosted dock never overlaps the targeting window.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val topReserve = 58.dp.toPx()
+                val bottomReserve = 76.dp.toPx()
+                val availableHeight = (size.height - topReserve - bottomReserve).coerceAtLeast(80.dp.toPx())
+                val reticleSide = minOf(size.width * 0.62f, availableHeight * 0.90f, 134.dp.toPx())
+                val left = (size.width - reticleSide) / 2f
+                val bandTop = topReserve + (availableHeight - reticleSide) / 2f
+                val top = (bandTop - 4.dp.toPx()).coerceAtLeast(topReserve)
+                val reticleRect = Rect(left, top, left + reticleSide, top + reticleSide)
+
+                val vignettePath = Path().apply {
+                    fillType = PathFillType.EvenOdd
+                    addRect(Rect(0f, 0f, size.width, size.height))
+                    addRoundRect(
+                        RoundRect(
+                            rect = reticleRect,
+                            cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                        ),
+                    )
+                }
+                drawPath(vignettePath, color = Color(0x78090B12))
+
+                // Subtle outline around targeting window
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.16f),
+                    topLeft = Offset(left, top),
+                    size = Size(reticleSide, reticleSide),
+                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                    style = Stroke(width = 1.dp.toPx()),
                 )
+
+                // Animated horizontal scan beam
+                val beamY = top + reticleSide * beamProgress
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            LensRugEmeraldAccent.copy(alpha = 0.88f),
+                            Color.Transparent,
+                        ),
+                        startX = left + 10.dp.toPx(),
+                        endX = left + reticleSide - 10.dp.toPx(),
+                    ),
+                    start = Offset(left + 10.dp.toPx(), beamY),
+                    end = Offset(left + reticleSide - 10.dp.toPx(), beamY),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+
+                // Four corner brackets
+                val stroke = 3.dp.toPx()
+                val arm = 20.dp.toPx()
+                val brackets = listOf(
+                    listOf(Offset(left, top + arm), Offset(left, top), Offset(left + arm, top)),
+                    listOf(Offset(left + reticleSide - arm, top), Offset(left + reticleSide, top), Offset(left + reticleSide, top + arm)),
+                    listOf(Offset(left, top + reticleSide - arm), Offset(left, top + reticleSide), Offset(left + arm, top + reticleSide)),
+                    listOf(Offset(left + reticleSide - arm, top + reticleSide), Offset(left + reticleSide, top + reticleSide), Offset(left + reticleSide, top + reticleSide - arm)),
+                )
+                brackets.forEach { pts ->
+                    val cornerPath = Path().apply {
+                        moveTo(pts[0].x, pts[0].y)
+                        lineTo(pts[1].x, pts[1].y)
+                        lineTo(pts[2].x, pts[2].y)
+                    }
+                    drawPath(
+                        path = cornerPath,
+                        color = LensRugReticleAccent,
+                        style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
             }
 
-            if (hasFlashUnit) {
+            // Top HUD bar inside viewfinder: live pill + circular Torch toggle + compact Collapse pill
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Surface(
-                    onClick = onToggleTorch,
                     shape = CircleShape,
-                    color = if (torchEnabled) LensRugEmeraldAccent else Color(0xB30A0D16),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    color = LensRugHudScrim,
+                    border = BorderStroke(1.dp, LensRugHudBorder),
                     modifier = Modifier
-                        .size(38.dp)
-                        .semantics {
-                            contentDescription = if (torchEnabled) "Turn camera flashlight off" else "Turn camera flashlight on"
-                        },
+                        .weight(1f, fill = false)
+                        .padding(end = 8.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        val iconTint = if (torchEnabled) Color(0xFF0A0D16) else Color.White
-                        Canvas(modifier = Modifier.size(18.dp)) {
-                            val bolt = Path().apply {
-                                moveTo(size.width * 0.56f, size.height * 0.08f)
-                                lineTo(size.width * 0.22f, size.height * 0.54f)
-                                lineTo(size.width * 0.50f, size.height * 0.54f)
-                                lineTo(size.width * 0.42f, size.height * 0.92f)
-                                lineTo(size.width * 0.78f, size.height * 0.44f)
-                                lineTo(size.width * 0.50f, size.height * 0.44f)
-                                close()
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(LensRugEmeraldAccent),
+                        )
+                        Text(
+                            text = "LIVE X-RAY · QR + OCR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LensRugEmeraldAccent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasFlashUnit) {
+                        Surface(
+                            onClick = onToggleTorch,
+                            shape = CircleShape,
+                            color = if (torchEnabled) LensRugEmeraldAccent else LensRugHudScrim,
+                            border = BorderStroke(1.dp, LensRugHudBorder),
+                            modifier = Modifier
+                                .size(42.dp)
+                                .semantics {
+                                    contentDescription = if (torchEnabled) {
+                                        "Turn camera flashlight off"
+                                    } else {
+                                        "Turn camera flashlight on"
+                                    }
+                                },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                val iconTint = if (torchEnabled) Color(0xFF0A0D16) else Color.White
+                                Canvas(modifier = Modifier.size(18.dp)) {
+                                    val bolt = Path().apply {
+                                        moveTo(size.width * 0.56f, size.height * 0.08f)
+                                        lineTo(size.width * 0.22f, size.height * 0.54f)
+                                        lineTo(size.width * 0.50f, size.height * 0.54f)
+                                        lineTo(size.width * 0.42f, size.height * 0.92f)
+                                        lineTo(size.width * 0.78f, size.height * 0.44f)
+                                        lineTo(size.width * 0.50f, size.height * 0.44f)
+                                        close()
+                                    }
+                                    drawPath(bolt, color = iconTint)
+                                }
                             }
-                            drawPath(bolt, color = iconTint)
+                        }
+                    }
+
+                    Surface(
+                        onClick = onCollapse,
+                        shape = CircleShape,
+                        color = LensRugHudScrim,
+                        border = BorderStroke(1.dp, LensRugHudBorder),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .semantics {
+                                contentDescription = "Collapse scanner"
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Canvas(modifier = Modifier.size(10.dp)) {
+                                val chevron = Path().apply {
+                                    moveTo(size.width * 0.14f, size.height * 0.68f)
+                                    lineTo(size.width * 0.50f, size.height * 0.30f)
+                                    lineTo(size.width * 0.86f, size.height * 0.68f)
+                                }
+                                drawPath(
+                                    path = chevron,
+                                    color = Color.White,
+                                    style = Stroke(
+                                        width = 1.8.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                    ),
+                                )
+                            }
+                            Text(
+                                text = "Collapse",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
-            } else {
-                Spacer(modifier = Modifier.size(1.dp))
             }
-        }
 
-        // Minimal bottom hint pill — stays clear of the centered reticle
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 10.dp),
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xB30A0D16),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-        ) {
-            Text(
-                text = "Align token QR or Solana mint inside frame",
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.88f),
-            )
+            // Bottom dock inside viewfinder: frosted dark pill bar with Paste Mint / URL + hint
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                shape = CircleShape,
+                color = LensRugHudScrim,
+                border = BorderStroke(1.dp, LensRugHudBorder),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Align QR or mint in frame",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = onOpenPasteDialog,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = LensRugEmeraldAccent,
+                            contentColor = Color(0xFF0A0D16),
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Text(
+                            text = "Paste Mint / URL",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
+/**
+ * Soft, rounded M3 Expressive container for instant demo / popular Solana token presets.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DemoPresetRow(
+fun PopularTokensContainer(
     activeMint: String?,
     onSelectPreset: (LensRugDemoPreset) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
-        MintExtractor.DEMO_PRESETS.forEach { preset ->
-            val selected = activeMint == preset.mint
-            FilterChip(
-                selected = selected,
-                onClick = { onSelectPreset(preset) },
-                label = {
-                    Text(
-                        text = "${preset.symbol} · ${preset.badge}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Popular Tokens",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Instant X-Ray",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MintExtractor.DEMO_PRESETS.forEach { preset ->
+                    val selected = activeMint == preset.mint
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectPreset(preset) },
+                        shape = RoundedCornerShape(16.dp),
+                        label = {
+                            Text(
+                                text = "${preset.symbol} · ${preset.badge}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        },
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                        ),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            labelColor = MaterialTheme.colorScheme.onSurface,
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
                     )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    labelColor = MaterialTheme.colorScheme.onSurface,
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-            )
+                }
+            }
         }
     }
 }

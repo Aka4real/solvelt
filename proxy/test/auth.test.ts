@@ -47,7 +47,13 @@ function createSqliteD1Mock(): D1Database {
     new URL("../migrations/0002_receipts_and_replay_guard.sql", import.meta.url),
     "utf8",
   );
-  sqlite.exec("PRAGMA foreign_keys = ON;\n" + migration0001 + "\n" + migration0002);
+  const migration0003 = fs.readFileSync(
+    new URL("../migrations/0003_multi_wallets_and_settings.sql", import.meta.url),
+    "utf8",
+  );
+  sqlite.exec(
+    "PRAGMA foreign_keys = ON;\n" + migration0001 + "\n" + migration0002 + "\n" + migration0003,
+  );
 
   const makePrepared = (sql: string, bound: SQLInputValue[] = []) => ({
     bind(...params: unknown[]) {
@@ -942,5 +948,335 @@ describe("SolVelt Auth, Onboarding & Merchant Registration Proxy Routes", () => 
     );
     expect(blocked.status).toBe(429);
     expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+  });
+
+  it("supports multi-wallets CRUD, cluster separation, SIWS seeding, merchantTier, preferences, and session revocation", async () => {
+    const env = makeAuthEnv();
+    const WALLET_A = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU";
+    const WALLET_B = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
+    const WALLET_C = "86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY";
+
+    // 1. Signup returns default wallets=[] and default preferences
+    const signupRes = await app.request(
+      "/v1/auth/signup",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "multi@solvelt.app",
+          password: "StrongPassword123",
+          preferredCurrency: "usd",
+          deviceLabel: "Seeker Primary",
+        }),
+      },
+      env,
+    );
+    expect(signupRes.status).toBe(201);
+    const s1 = (await signupRes.json()) as AuthResponseDto;
+    expect(s1.wallets).toEqual([]);
+    expect(s1.merchant.merchantTier).toBe("commercial");
+    expect(s1.preferences).toEqual({
+      defaultCurrency: "usd",
+      defaultSlippageBps: 100,
+      autoWatchPayments: true,
+      cloudReceiptsEnabled: true,
+      requireConfirmHighValue: true,
+      hideBalancesByDefault: false,
+      soundboxEnabled: true,
+      notifyPaymentConfirmed: true,
+      notifyFraudAlerts: true,
+      notifyWatchlistMovers: true,
+      notifySecurityAlerts: true,
+    });
+
+    // 2. Merchant tier validation + auto-upgrade personal -> both
+    const badTier = await app.request(
+      "/v1/profile/merchant",
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${s1.token}`,
+        },
+        body: JSON.stringify({
+          businessName: "Solo Freelancer",
+          merchantTier: "enterprise",
+          isRegistered: true,
+        }),
+      },
+      env,
+    );
+    expect(badTier.status).toBe(400);
+
+    const personalMerchantRes = await app.request(
+      "/v1/profile/merchant",
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${s1.token}`,
+        },
+        body: JSON.stringify({
+          businessName: "Solo Studio",
+          merchantTier: "personal",
+          isRegistered: true,
+        }),
+      },
+      env,
+    );
+    expect(personalMerchantRes.status).toBe(200);
+    const pmBody = (await personalMerchantRes.json()) as {
+      user: AuthResponseDto["user"];
+      merchant: AuthResponseDto["merchant"];
+      wallets: AuthResponseDto["wallets"];
+      preferences: AuthResponseDto["preferences"];
+    };
+    expect(pmBody.merchant.merchantTier).toBe("personal");
+    expect(pmBody.user.accountRole).toBe("both");
+    expect(pmBody.preferences.defaultCurrency).toBe("usd");
+
+    // 3. Multi-wallet add on mainnet-beta and devnet, plus active backfill on users.wallet_address
+    const addMainA = (await (
+      await app.request(
+        "/v1/profile/wallets",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${s1.token}`,
+          },
+          body: JSON.stringify({
+            cluster: "mainnet-beta",
+            address: WALLET_A,
+            label: "Main Vault",
+          }),
+        },
+        env,
+      )
+    ).json()) as { wallet: { id: string; isActive: boolean }; wallets: AuthResponseDto["wallets"]; user: AuthResponseDto["user"] };
+    expect(addMainA.wallet.isActive).toBe(true);
+    expect(addMainA.user.walletAddress).toBe(WALLET_A);
+
+    const addMainB = (await (
+      await app.request(
+        "/v1/profile/wallets",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${s1.token}`,
+          },
+          body: JSON.stringify({
+            cluster: "mainnet-beta",
+            address: WALLET_B,
+            label: "Spending Hot",
+            setActive: true,
+          }),
+        },
+        env,
+      )
+    ).json()) as { wallet: { id: string; isActive: boolean }; wallets: AuthResponseDto["wallets"] };
+    expect(addMainB.wallet.isActive).toBe(true);
+    expect(addMainB.wallets.filter((w) => w.cluster === "mainnet-beta" && w.isActive)).toHaveLength(1);
+    expect(addMainB.wallets.find((w) => w.id === addMainA.wallet.id)?.isActive).toBe(false);
+
+    // Add devnet wallet without disturbing mainnet-beta active wallet
+    const addDevC = (await (
+      await app.request(
+        "/v1/profile/wallets",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${s1.token}`,
+          },
+          body: JSON.stringify({
+            cluster: "devnet",
+            address: WALLET_C,
+            label: "Test Rig",
+            setActive: false,
+          }),
+        },
+        env,
+      )
+    ).json()) as { wallet: { id: string; isActive: boolean }; wallets: AuthResponseDto["wallets"] };
+    // First wallet on devnet becomes active automatically
+    expect(addDevC.wallet.isActive).toBe(true);
+    expect(addDevC.wallets.filter((w) => w.isActive)).toHaveLength(2);
+
+    // Switch active mainnet wallet back to A
+    const switchRes = await app.request(
+      `/v1/profile/wallets/${addMainA.wallet.id}/active`,
+      {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${s1.token}` },
+      },
+      env,
+    );
+    expect(switchRes.status).toBe(200);
+    const switched = (await switchRes.json()) as { wallets: AuthResponseDto["wallets"] };
+    expect(switched.wallets.find((w) => w.id === addMainA.wallet.id)?.isActive).toBe(true);
+    expect(switched.wallets.find((w) => w.id === addMainB.wallet.id)?.isActive).toBe(false);
+
+    // Delete active mainnet wallet A -> promotes B automatically
+    const delRes = await app.request(
+      `/v1/profile/wallets/${addMainA.wallet.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${s1.token}` },
+      },
+      env,
+    );
+    expect(delRes.status).toBe(200);
+    const afterDel = (await delRes.json()) as { wallets: AuthResponseDto["wallets"] };
+    expect(afterDel.wallets.find((w) => w.id === addMainA.wallet.id)).toBeUndefined();
+    expect(afterDel.wallets.find((w) => w.id === addMainB.wallet.id)?.isActive).toBe(true);
+    expect(afterDel.wallets.find((w) => w.id === addDevC.wallet.id)?.isActive).toBe(true);
+
+    // 4. Preferences merge & validation
+    const badPrefs = await app.request(
+      "/v1/profile/preferences",
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${s1.token}`,
+        },
+        body: JSON.stringify({ defaultSlippageBps: 900 }),
+      },
+      env,
+    );
+    expect(badPrefs.status).toBe(400);
+
+    const prefsRes = await app.request(
+      "/v1/profile/preferences",
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${s1.token}`,
+        },
+        body: JSON.stringify({
+          defaultSlippageBps: 75,
+          hideBalancesByDefault: true,
+          notifyWatchlistMovers: false,
+        }),
+      },
+      env,
+    );
+    expect(prefsRes.status).toBe(200);
+    const prefsBody = (await prefsRes.json()) as {
+      preferences: AuthResponseDto["preferences"];
+      user: AuthResponseDto["user"];
+      merchant: AuthResponseDto["merchant"];
+      wallets: AuthResponseDto["wallets"];
+    };
+    expect(prefsBody.preferences.defaultSlippageBps).toBe(75);
+    expect(prefsBody.preferences.hideBalancesByDefault).toBe(true);
+    expect(prefsBody.preferences.notifyWatchlistMovers).toBe(false);
+    expect(prefsBody.preferences.soundboxEnabled).toBe(true);
+    expect(prefsBody.wallets).toHaveLength(2);
+
+    // 5. GET /v1/profile/sessions & POST /v1/auth/logout-others
+    const s2 = (await (
+      await app.request(
+        "/v1/auth/signin",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: "multi@solvelt.app",
+            password: "StrongPassword123",
+            deviceLabel: "Tablet Counter",
+          }),
+        },
+        env,
+      )
+    ).json()) as AuthResponseDto;
+
+    const sessionsRes = await app.request(
+      "/v1/profile/sessions",
+      { headers: { Authorization: `Bearer ${s1.token}` } },
+      env,
+    );
+    expect(sessionsRes.status).toBe(200);
+    const sessionsBody = (await sessionsRes.json()) as {
+      sessions: Array<{ id: string; deviceLabel: string; isCurrent: boolean }>;
+    };
+    expect(sessionsBody.sessions).toHaveLength(2);
+    expect(sessionsBody.sessions.filter((s) => s.isCurrent)).toHaveLength(1);
+    expect(sessionsBody.sessions.find((s) => s.isCurrent)?.deviceLabel).toBe("Seeker Primary");
+
+    const logoutOthersRes = await app.request(
+      "/v1/auth/logout-others",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s1.token}` },
+      },
+      env,
+    );
+    expect(logoutOthersRes.status).toBe(200);
+    const logoutOthersBody = (await logoutOthersRes.json()) as {
+      ok: boolean;
+      revokedCount: number;
+      sessions: Array<{ isCurrent: boolean }>;
+    };
+    expect(logoutOthersBody.ok).toBe(true);
+    expect(logoutOthersBody.revokedCount).toBe(1);
+    expect(logoutOthersBody.sessions).toHaveLength(1);
+    expect(logoutOthersBody.sessions[0].isCurrent).toBe(true);
+
+    // Old session s2 is now rejected; s1 remains valid
+    expect(
+      (await app.request("/v1/profile/me", { headers: { Authorization: `Bearer ${s2.token}` } }, env))
+        .status,
+    ).toBe(401);
+    expect(
+      (await app.request("/v1/profile/me", { headers: { Authorization: `Bearer ${s1.token}` } }, env))
+        .status,
+    ).toBe(200);
+
+    // 6. SIWS sign-in auto-upserts mainnet-beta AND seeds devnet wallet
+    const keyPair = (await crypto.subtle.generateKey(
+      { name: "Ed25519" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const pub = new Uint8Array(await crypto.subtle.exportKey("raw", keyPair.publicKey));
+    const siwsWallet = encodeBase58(pub);
+    const nonceRes = await app.request(
+      "https://solvelt-proxy.oxakalabs.workers.dev/v1/auth/wallet/nonce",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ walletAddress: siwsWallet }),
+      },
+      env,
+    );
+    const nonce = (await nonceRes.json()) as WalletNonceResponseDto;
+    const msgBytes = new TextEncoder().encode(nonce.message);
+    const sigBytes = new Uint8Array(
+      await crypto.subtle.sign("Ed25519", keyPair.privateKey, msgBytes),
+    );
+    const verifyRes = await app.request(
+      "/v1/auth/wallet/verify",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          walletAddress: siwsWallet,
+          nonce: nonce.nonce,
+          signedMessageBase64: bytesToBase64(msgBytes),
+          signatureBase64: bytesToBase64(sigBytes),
+          deviceLabel: "Seed Vault",
+        }),
+      },
+      env,
+    );
+    expect(verifyRes.status).toBe(200);
+    const siwsAuth = (await verifyRes.json()) as AuthResponseDto;
+    expect(siwsAuth.wallets).toHaveLength(2);
+    expect(siwsAuth.wallets.map((w) => w.cluster).sort()).toEqual(["devnet", "mainnet-beta"]);
+    expect(siwsAuth.wallets.every((w) => w.address === siwsWallet && w.isActive)).toBe(true);
   });
 });

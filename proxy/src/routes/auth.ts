@@ -7,12 +7,17 @@ import {
   createSession,
   extractBearerToken,
   getUserBundleById,
+  listUserSessions,
+  listUserWallets,
   normalizeEmail,
   requireDb,
   requireSession,
+  revokeOtherSessions,
   sanitizeText,
+  upsertUserWallet,
   validateCurrency,
   validatePassword,
+  validateWalletCluster,
 } from "../services/accountDb.js";
 import {
   generateNonceHex,
@@ -117,6 +122,8 @@ authRoutes.post("/v1/auth/signup", async (c) => {
       isNewUser: true,
       user: bundle.user,
       merchant: bundle.merchant,
+      wallets: bundle.wallets,
+      preferences: bundle.preferences,
     };
     return c.json(payload, 201);
   } catch (err) {
@@ -181,6 +188,8 @@ authRoutes.post("/v1/auth/signin", async (c) => {
       isNewUser: false,
       user: bundle.user,
       merchant: bundle.merchant,
+      wallets: bundle.wallets,
+      preferences: bundle.preferences,
     };
     return c.json(payload, 200);
   } catch (err) {
@@ -280,6 +289,7 @@ authRoutes.post("/v1/auth/wallet/verify", async (c) => {
       signatureBase64?: unknown;
       linkToCurrentSession?: unknown;
       deviceLabel?: unknown;
+      cluster?: unknown;
     };
     try {
       body = await c.req.json();
@@ -295,6 +305,10 @@ authRoutes.post("/v1/auth/wallet/verify", async (c) => {
       typeof body.signatureBase64 === "string" ? body.signatureBase64.trim() : "";
     const linkToCurrentSession = body.linkToCurrentSession === true;
     const deviceLabel = sanitizeText(body.deviceLabel, 80);
+    const walletCluster =
+      body.cluster !== undefined && body.cluster !== null
+        ? validateWalletCluster(body.cluster, "mainnet-beta")
+        : "mainnet-beta";
 
     if (!isValidBase58Address(walletAddress)) {
       return c.json({ error: "Invalid walletAddress" }, 400);
@@ -348,6 +362,25 @@ authRoutes.post("/v1/auth/wallet/verify", async (c) => {
       return c.json({ error: "Wallet sign-in nonce has already been used" }, 401);
     }
 
+    const syncWalletEntries = async (targetUserId: string) => {
+      const label = sanitizeText(deviceLabel || "Primary Wallet", 48);
+      await upsertUserWallet(db, targetUserId, {
+        cluster: walletCluster,
+        address: walletAddress,
+        label,
+        setActive: true,
+      });
+      const existingWallets = await listUserWallets(db, targetUserId);
+      if (!existingWallets.some((w) => w.cluster === "devnet")) {
+        await upsertUserWallet(db, targetUserId, {
+          cluster: "devnet",
+          address: walletAddress,
+          label,
+          setActive: true,
+        });
+      }
+    };
+
     if (linkToCurrentSession) {
       const session = await requireSession(db, c.req.header("Authorization"));
       const conflict = await db
@@ -381,6 +414,8 @@ authRoutes.post("/v1/auth/wallet/verify", async (c) => {
         .bind(walletAddress, now, session.user.id)
         .run();
 
+      await syncWalletEntries(session.user.id);
+
       const updated = await getUserBundleById(db, session.user.id);
       if (!updated) {
         return c.json({ error: "Failed to reload linked account" }, 500);
@@ -392,6 +427,8 @@ authRoutes.post("/v1/auth/wallet/verify", async (c) => {
         isNewUser: false,
         user: updated.user,
         merchant: updated.merchant,
+        wallets: updated.wallets,
+        preferences: updated.preferences,
       };
       return c.json(payload, 200);
     }
@@ -430,6 +467,8 @@ authRoutes.post("/v1/auth/wallet/verify", async (c) => {
         .run();
     }
 
+    await syncWalletEntries(userId);
+
     const bundle = await getUserBundleById(db, userId);
     if (!bundle) {
       return c.json({ error: "Failed to load user profile" }, 500);
@@ -442,6 +481,8 @@ authRoutes.post("/v1/auth/wallet/verify", async (c) => {
       isNewUser,
       user: bundle.user,
       merchant: bundle.merchant,
+      wallets: bundle.wallets,
+      preferences: bundle.preferences,
     };
     return c.json(payload, 200);
   } catch (err) {
@@ -460,6 +501,20 @@ authRoutes.post("/v1/auth/signout", async (c) => {
       await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run();
     }
     return c.json({ ok: true }, 200);
+  } catch (err) {
+    const mapped = handleAccountError(err);
+    if (mapped) return c.json({ error: mapped.message }, mapped.status);
+    throw err;
+  }
+});
+
+authRoutes.post("/v1/auth/logout-others", async (c) => {
+  try {
+    const db = requireDb(c.env);
+    const session = await requireSession(db, c.req.header("Authorization"));
+    const revokedCount = await revokeOtherSessions(db, session.user.id, session.tokenHash);
+    const sessions = await listUserSessions(db, session.user.id, session.tokenHash);
+    return c.json({ ok: true, revokedCount, sessions }, 200);
   } catch (err) {
     const mapped = handleAccountError(err);
     if (mapped) return c.json({ error: mapped.message }, mapped.status);

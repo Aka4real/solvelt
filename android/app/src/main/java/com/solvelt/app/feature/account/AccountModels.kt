@@ -1,8 +1,12 @@
 package com.solvelt.app.feature.account
 
+import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.network.AccountPreferencesDto
+import com.solvelt.app.core.network.AccountSessionInfoDto
 import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.network.MerchantProfileDto
 import com.solvelt.app.core.network.UserProfileDto
+import com.solvelt.app.core.network.UserWalletDto
 import com.solvelt.app.feature.tapsettle.MerchantInvoiceSnapshot
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -16,7 +20,7 @@ enum class AccountRole(
     BOTH(
         wireValue = "both",
         title = "Personal & Merchant",
-        subtitle = "Run your merchant POS terminal with branded invoices & receipts, plus full wallet tools.",
+        subtitle = "Collect payments via TapSettle POS with invoices & receipts, plus full wallet tools.",
     ),
     MERCHANT(
         wireValue = "merchant",
@@ -32,6 +36,120 @@ enum class AccountRole(
     companion object {
         fun fromWire(raw: String?): AccountRole =
             entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: PERSONAL
+    }
+}
+
+enum class MerchantTier(
+    val wireValue: String,
+    val title: String,
+    val subtitle: String,
+) {
+    COMMERCIAL(
+        wireValue = "commercial",
+        title = "Commercial Merchant",
+        subtitle = "Registered store, cafe, or business issuing branded tax/VAT invoices and PNG receipts.",
+    ),
+    PERSONAL(
+        wireValue = "personal",
+        title = "Personal Merchant",
+        subtitle = "Solo creator, freelancer, or P2P seller collecting USDC/SOL without business tax overhead.",
+    );
+
+    companion object {
+        fun fromWire(raw: String?): MerchantTier =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: COMMERCIAL
+    }
+}
+
+@Serializable
+data class SavedWallet(
+    val id: String,
+    val cluster: String,
+    val address: String,
+    val label: String = "",
+    val isActive: Boolean = false,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+) {
+    fun toClusterConfigOrNull(): ClusterConfig? = when (cluster.trim().lowercase()) {
+        "devnet" -> ClusterConfig.DEVNET
+        "mainnet-beta", "mainnet" -> ClusterConfig.MAINNET
+        else -> null
+    }
+
+    companion object {
+        fun fromDto(dto: UserWalletDto): SavedWallet = SavedWallet(
+            id = dto.id,
+            cluster = dto.cluster,
+            address = dto.address,
+            label = dto.label,
+            isActive = dto.isActive,
+            createdAt = dto.createdAt,
+            updatedAt = dto.updatedAt,
+        )
+    }
+}
+
+@Serializable
+data class AccountPreferences(
+    val defaultCurrency: FiatCurrency = FiatCurrency.NGN,
+    val defaultSlippageBps: Int = 100,
+    val autoWatchPayments: Boolean = true,
+    val cloudReceiptsEnabled: Boolean = true,
+    val requireConfirmHighValue: Boolean = true,
+    val hideBalancesByDefault: Boolean = false,
+    val soundboxEnabled: Boolean = true,
+    val notifyPaymentConfirmed: Boolean = true,
+    val notifyFraudAlerts: Boolean = true,
+    val notifyWatchlistMovers: Boolean = true,
+    val notifySecurityAlerts: Boolean = true,
+) {
+    fun toDto(): AccountPreferencesDto = AccountPreferencesDto(
+        defaultCurrency = defaultCurrency.code,
+        defaultSlippageBps = defaultSlippageBps,
+        autoWatchPayments = autoWatchPayments,
+        cloudReceiptsEnabled = cloudReceiptsEnabled,
+        requireConfirmHighValue = requireConfirmHighValue,
+        hideBalancesByDefault = hideBalancesByDefault,
+        soundboxEnabled = soundboxEnabled,
+        notifyPaymentConfirmed = notifyPaymentConfirmed,
+        notifyFraudAlerts = notifyFraudAlerts,
+        notifyWatchlistMovers = notifyWatchlistMovers,
+        notifySecurityAlerts = notifySecurityAlerts,
+    )
+
+    companion object {
+        fun fromDto(dto: AccountPreferencesDto): AccountPreferences = AccountPreferences(
+            defaultCurrency = FiatCurrency.fromCode(dto.defaultCurrency) ?: FiatCurrency.NGN,
+            defaultSlippageBps = if (dto.defaultSlippageBps in 1..5000) dto.defaultSlippageBps else 100,
+            autoWatchPayments = dto.autoWatchPayments,
+            cloudReceiptsEnabled = dto.cloudReceiptsEnabled,
+            requireConfirmHighValue = dto.requireConfirmHighValue,
+            hideBalancesByDefault = dto.hideBalancesByDefault,
+            soundboxEnabled = dto.soundboxEnabled,
+            notifyPaymentConfirmed = dto.notifyPaymentConfirmed,
+            notifyFraudAlerts = dto.notifyFraudAlerts,
+            notifyWatchlistMovers = dto.notifyWatchlistMovers,
+            notifySecurityAlerts = dto.notifySecurityAlerts,
+        )
+    }
+}
+
+data class ActiveSessionInfo(
+    val id: String,
+    val deviceLabel: String,
+    val createdAt: String = "",
+    val expiresAt: String = "",
+    val isCurrent: Boolean = false,
+) {
+    companion object {
+        fun fromDto(dto: AccountSessionInfoDto): ActiveSessionInfo = ActiveSessionInfo(
+            id = dto.id,
+            deviceLabel = dto.deviceLabel,
+            createdAt = dto.createdAt,
+            expiresAt = dto.expiresAt,
+            isCurrent = dto.isCurrent,
+        )
     }
 }
 
@@ -121,6 +239,7 @@ data class MerchantProfile(
     val isRegistered: Boolean = false,
     val createdAt: String = "",
     val updatedAt: String = "",
+    val merchantTier: MerchantTier = MerchantTier.COMMERCIAL,
 ) {
     val hasBusinessDetails: Boolean
         get() = isRegistered && businessName.isNotBlank()
@@ -168,6 +287,7 @@ data class MerchantProfile(
         receiptFooter = receiptFooter.ifBlank { "Thank you for your business!" },
         logoBase64 = logoBase64,
         isRegistered = isRegistered,
+        merchantTier = merchantTier,
     )
 
     companion object {
@@ -201,6 +321,7 @@ data class MerchantProfile(
             isRegistered = dto.isRegistered,
             createdAt = dto.createdAt,
             updatedAt = dto.updatedAt,
+            merchantTier = MerchantTier.fromWire(dto.merchantTier),
         )
     }
 }
@@ -212,7 +333,7 @@ sealed interface AuthSessionState {
         val user: UserProfile = UserProfile(
             id = "guest",
             authProvider = "guest",
-            accountRole = AccountRole.BOTH,
+            accountRole = AccountRole.PERSONAL,
             fullName = "",
             country = "Nigeria",
             preferredCurrency = FiatCurrency.NGN,
@@ -254,6 +375,7 @@ data class MerchantDraft(
     val receiptFooter: String = "Thank you for your business!",
     val logoBase64: String = "",
     val isRegistered: Boolean = false,
+    val merchantTier: MerchantTier = MerchantTier.COMMERCIAL,
 ) {
     fun parsedTaxRateBps(): Int {
         val raw = taxPercentInput.trim().toDoubleOrNull() ?: return 0
@@ -275,7 +397,7 @@ data class AccountUiState(
     val confirmPasswordInput: String = "",
     val signUpFullNameInput: String = "",
     val onboardingStep: OnboardingStep = OnboardingStep.ROLE_SELECTION,
-    val selectedOnboardingRole: AccountRole = AccountRole.BOTH,
+    val selectedOnboardingRole: AccountRole = AccountRole.PERSONAL,
     val userDraft: UserDraft = UserDraft(),
     val merchantDraft: MerchantDraft = MerchantDraft(),
     val authModalOpen: Boolean = false,
@@ -284,6 +406,10 @@ data class AccountUiState(
     val busyLabel: String? = null,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
+    val wallets: List<SavedWallet> = emptyList(),
+    val preferences: AccountPreferences = AccountPreferences(),
+    val activeSessions: List<ActiveSessionInfo> = emptyList(),
+    val sessionsLoading: Boolean = false,
 ) {
     val showAuthGate: Boolean
         get() = session is AuthSessionState.Unauthenticated || authModalOpen
@@ -320,6 +446,20 @@ data class AccountUiState(
             is AuthSessionState.Guest -> s.merchant
             AuthSessionState.Unauthenticated -> MerchantProfile()
         }
+
+    val isMerchantAccount: Boolean
+        get() = activeUser.accountRole != AccountRole.PERSONAL || activeMerchant.hasBusinessDetails
+
+    val canCollectPayments: Boolean
+        get() = isMerchantAccount
+
+    fun walletsForCluster(cluster: ClusterConfig): List<SavedWallet> =
+        wallets.filter { it.toClusterConfigOrNull() == cluster }
+
+    fun activeWalletForCluster(cluster: ClusterConfig): SavedWallet? {
+        val list = walletsForCluster(cluster)
+        return list.firstOrNull { it.isActive } ?: list.firstOrNull()
+    }
 }
 
 object AccountPresets {

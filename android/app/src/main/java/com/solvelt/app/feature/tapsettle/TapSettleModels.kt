@@ -8,11 +8,12 @@ import com.solvelt.app.core.network.PosQuoteResponseDto
 import com.solvelt.app.core.network.QuickBuyQuoteResponseDto
 import com.solvelt.app.core.network.VerifyReceiptResponseDto
 import com.solvelt.app.feature.account.MerchantProfile
+import com.solvelt.app.feature.account.SavedWallet
 import kotlinx.serialization.Serializable
 
 enum class TapSettleMode(val label: String) {
-    MERCHANT("Merchant POS"),
-    BUYER("Buyer Tap"),
+    MERCHANT("Collect POS"),
+    BUYER("Pay Checkout"),
 }
 
 enum class PosInputMode(val label: String) {
@@ -139,7 +140,7 @@ data class TapSettleInvoice(
 }
 
 data class TapSettleUiState(
-    val activeMode: TapSettleMode = TapSettleMode.MERCHANT,
+    val activeMode: TapSettleMode = TapSettleMode.BUYER,
     val currency: FiatCurrency = FiatCurrency.NGN,
     val amountInput: String = "25000",
     val merchantMode: MerchantTargetMode = MerchantTargetMode.DEMO_MERCHANT,
@@ -177,4 +178,10 @@ data class TapSettleUiState(
     val receiptHistory: List<VerifiedReceiptRecord> = emptyList(),
     val todayVerifiedCount: Int = 0,
     val todayVerifiedUsdcTotal: Double = 0.0,
+    val hideBuyerBalances: Boolean = false,
+    val isMerchantAccount: Boolean = false,
+    val savedWalletsForCluster: List<SavedWallet> = emptyList(),
 )
+
+internal fun defaultTapSettleMode(isMerchantAccount: Boolean): TapSettleMode =
+    if (isMerchantAccount) TapSettleMode.MERCHANT else TapSettleMode.BUYER

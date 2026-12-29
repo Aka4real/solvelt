@@ -147,4 +147,140 @@ class AccountSessionStoreTest {
         assertEquals("7.25%", MerchantProfile.formatTaxBps(725))
         assertEquals("50%", MerchantProfile.formatTaxBps(9999))
     }
+
+    @Test
+    fun `persists and reloads multi-cluster wallets preferences and merchantTier`() {
+        val backend = InMemoryAccountPersistence()
+        val store = AccountSessionStore(persistence = backend)
+
+        val devnetWallet = SavedWallet(
+            id = "w-dev-1",
+            cluster = "devnet",
+            address = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+            label = "Devnet Burner",
+            isActive = true,
+            createdAt = "2026-12-20T00:00:00Z",
+            updatedAt = "2026-12-20T00:00:00Z",
+        )
+        val mainnetWallet = SavedWallet(
+            id = "w-main-1",
+            cluster = "mainnet-beta",
+            address = "Ho5vmods3ZvjAegHJ8mZTnDa1zbp2Rw4HDNy8Ni2bjfU",
+            label = "Seeker Vault",
+            isActive = true,
+            createdAt = "2026-12-20T00:00:00Z",
+            updatedAt = "2026-12-20T00:00:00Z",
+        )
+        val prefs = AccountPreferences(
+            defaultCurrency = FiatCurrency.USD,
+            defaultSlippageBps = 150,
+            autoWatchPayments = false,
+            cloudReceiptsEnabled = true,
+            requireConfirmHighValue = true,
+            hideBalancesByDefault = true,
+            soundboxEnabled = false,
+            notifyPaymentConfirmed = true,
+            notifyFraudAlerts = false,
+            notifyWatchlistMovers = true,
+            notifySecurityAlerts = true,
+        )
+        val merchant = MerchantProfile(
+            businessName = "Solo Creator Shop",
+            isRegistered = true,
+            merchantTier = MerchantTier.PERSONAL,
+        )
+
+        store.saveAuthenticated(
+            token = "tok_multi",
+            expiresAt = "2027-01-01T00:00:00Z",
+            user = UserProfile(id = "u-1", accountRole = AccountRole.BOTH),
+            merchant = merchant,
+            wallets = listOf(devnetWallet, mainnetWallet),
+            preferences = prefs,
+        )
+
+        val reloaded = AccountSessionStore(persistence = backend).loadSnapshot()
+        assertNotNull(reloaded)
+        assertEquals(MerchantTier.PERSONAL, reloaded?.merchant?.merchantTier)
+        assertEquals(listOf(devnetWallet, mainnetWallet), reloaded?.wallets)
+        assertEquals(prefs, reloaded?.preferences)
+        assertEquals(prefs, AccountPreferences.fromDto(prefs.toDto()))
+
+        val uiState = AccountUiState(
+            wallets = reloaded?.wallets.orEmpty(),
+            preferences = reloaded?.preferences ?: AccountPreferences(),
+        )
+        assertEquals(
+            listOf(devnetWallet),
+            uiState.walletsForCluster(com.solvelt.app.core.cluster.ClusterConfig.DEVNET),
+        )
+        assertEquals(
+            listOf(mainnetWallet),
+            uiState.walletsForCluster(com.solvelt.app.core.cluster.ClusterConfig.MAINNET),
+        )
+        assertEquals(
+            devnetWallet,
+            uiState.activeWalletForCluster(com.solvelt.app.core.cluster.ClusterConfig.DEVNET),
+        )
+    }
+
+    @Test
+    fun `decodes legacy snapshot JSON missing wallets preferences and merchantTier`() {
+        val legacyJson = """
+            {
+              "mode": "authenticated",
+              "token": "tok_legacy",
+              "expiresAt": "2027-01-01T00:00:00Z",
+              "user": {
+                "id": "usr-legacy",
+                "accountRole": "PERSONAL",
+                "fullName": "Legacy User",
+                "onboardingCompleted": true
+              },
+              "merchant": {
+                "userId": "usr-legacy",
+                "businessName": "Legacy Biz",
+                "isRegistered": false
+              }
+            }
+        """.trimIndent()
+
+        val reloaded = AccountSessionStore(InMemoryAccountPersistence(legacyJson)).loadSnapshot()
+        assertNotNull(reloaded)
+        assertEquals("tok_legacy", reloaded?.token)
+        assertTrue(reloaded?.wallets.isNullOrEmpty())
+        assertEquals(AccountPreferences(), reloaded?.preferences)
+        assertEquals(MerchantTier.COMMERCIAL, reloaded?.merchant?.merchantTier)
+    }
+
+    @Test
+    fun `guest defaults to personal role and merchant capability helpers separate payer vs POS`() {
+        val guest = AuthSessionState.Guest()
+        assertEquals(AccountRole.PERSONAL, guest.user.accountRole)
+
+        val personalState = AccountUiState(session = guest)
+        assertEquals(false, personalState.isMerchantAccount)
+        assertEquals(false, personalState.canCollectPayments)
+
+        val roleMerchantState = AccountUiState(
+            session = AuthSessionState.Guest(
+                user = guest.user.copy(accountRole = AccountRole.BOTH),
+            ),
+        )
+        assertTrue(roleMerchantState.isMerchantAccount)
+        assertTrue(roleMerchantState.canCollectPayments)
+
+        val registeredMerchantState = AccountUiState(
+            session = AuthSessionState.Guest(
+                user = guest.user.copy(accountRole = AccountRole.PERSONAL),
+                merchant = MerchantProfile(businessName = "Mini Mart", isRegistered = true),
+            ),
+        )
+        assertTrue(registeredMerchantState.isMerchantAccount)
+        assertTrue(registeredMerchantState.canCollectPayments)
+
+        assertEquals(MerchantTier.COMMERCIAL, MerchantTier.fromWire("unknown"))
+        assertEquals(MerchantTier.PERSONAL, MerchantTier.fromWire("PERSONAL"))
+        assertEquals(MerchantTier.COMMERCIAL, MerchantTier.fromWire("commercial"))
+    }
 }

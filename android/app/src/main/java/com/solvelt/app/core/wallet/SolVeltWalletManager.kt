@@ -14,6 +14,7 @@ import com.solanamobile.seekerconnect.SeekerSignInResult
 import com.solanamobile.seekerconnect.android.SharedPreferencesAuthorizationCache
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.cluster.PROXY_BASE_URL
+import com.solvelt.app.feature.account.SavedWallet
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -35,7 +36,12 @@ sealed interface WalletUiState {
     /** Interactive wallet authorization is in flight. */
     data object Connecting : WalletUiState
 
-    data class Connected(val pubkey: String, val authToken: String) : WalletUiState
+    data class Connected(
+        val pubkey: String,
+        val authToken: String,
+        val walletLabel: String? = null,
+        val hasLiveMwaSession: Boolean = authToken.isNotBlank(),
+    ) : WalletUiState
 
     /** A wallet signing request is in flight. [pubkey] is kept so the UI can still show the account. */
     data class Signing(val pubkey: String) : WalletUiState
@@ -57,6 +63,11 @@ class SolVeltWalletManager(
     private val application: Application,
     private val scope: CoroutineScope,
 ) {
+    private data class SelectedWalletRef(
+        val address: String,
+        val label: String?,
+    )
+
     private val link = SolVeltMwaSeekerLink(application)
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -74,6 +85,18 @@ class SolVeltWalletManager(
     private val _state = MutableStateFlow<WalletUiState>(WalletUiState.Disconnected)
     val state: StateFlow<WalletUiState> = _state.asStateFlow()
 
+    /** Invoked whenever interactive MWA connect or signIn succeeds for a cluster & pubkey. */
+    var onWalletAuthorized: ((ClusterConfig, String) -> Unit)? = null
+
+    @Volatile
+    private var persistedWallets: List<SavedWallet> = emptyList()
+
+    @Volatile
+    private var selectedByCluster: Map<ClusterConfig, SelectedWalletRef> = emptyMap()
+
+    @Volatile
+    private var userDisconnectedClusters: Set<ClusterConfig> = emptySet()
+
     private var client: SeekerConnect<ComponentActivity> = newClient(_cluster.value)
     private var observer: Job? = null
 
@@ -81,11 +104,49 @@ class SolVeltWalletManager(
     private val gate = Mutex()
 
     init {
-        observe(client)
+        observe(client, _cluster.value)
         // Automatic cached session restore: serialized under gate and never launches the wallet.
         scope.launch {
             gate.withLock {
                 restoreSafely(client, _cluster.value)
+                restoreConnected()
+            }
+        }
+    }
+
+    /** Updates saved multi-wallet metadata from AccountController and refreshes visible connection state. */
+    fun syncPersistedWallets(wallets: List<SavedWallet>) {
+        persistedWallets = wallets
+        val currentCluster = _cluster.value
+        val activeSelected = selectedByCluster[currentCluster]
+        if (activeSelected != null) {
+            val matching = wallets.firstOrNull {
+                it.toClusterConfigOrNull() == currentCluster && it.address == activeSelected.address
+            }
+            if (matching == null && wallets.any { it.toClusterConfigOrNull() == currentCluster }) {
+                selectedByCluster = selectedByCluster - currentCluster
+            }
+        }
+        val currentState = _state.value
+        if (currentState !is WalletUiState.Connecting &&
+            currentState !is WalletUiState.Signing &&
+            currentState !is WalletUiState.Error
+        ) {
+            restoreConnected()
+        }
+    }
+
+    /** Selects a persisted wallet for [cluster] immediately without forcing an MWA prompt. */
+    fun selectPersistedWallet(cluster: ClusterConfig, address: String, label: String? = null) {
+        val cleanAddress = address.trim()
+        if (cleanAddress.isEmpty()) return
+        val cleanLabel = label?.trim()?.takeIf { it.isNotEmpty() }
+        selectedByCluster = selectedByCluster + (cluster to SelectedWalletRef(cleanAddress, cleanLabel))
+        userDisconnectedClusters = userDisconnectedClusters - cluster
+        if (cluster == _cluster.value) {
+            val currentState = _state.value
+            if (currentState !is WalletUiState.Connecting && currentState !is WalletUiState.Signing) {
+                _state.value = resolveConnectedState(cluster, client.authorization.value)
             }
         }
     }
@@ -105,7 +166,17 @@ class SolVeltWalletManager(
             _state.value = WalletUiState.Connecting
             return try {
                 client.connect(activity)
+                val activeCluster = _cluster.value
+                val authorizedPubkey = currentPubkey()
+                if (!authorizedPubkey.isNullOrBlank()) {
+                    userDisconnectedClusters = userDisconnectedClusters - activeCluster
+                    val existingLabel = lookupPersistedLabel(activeCluster, authorizedPubkey)
+                    selectedByCluster = selectedByCluster + (activeCluster to SelectedWalletRef(authorizedPubkey, existingLabel))
+                }
                 restoreConnected()
+                if (!authorizedPubkey.isNullOrBlank()) {
+                    onWalletAuthorized?.invoke(activeCluster, authorizedPubkey)
+                }
                 Result.success(Unit)
             } catch (e: CancellationException) {
                 restoreConnected()
@@ -143,7 +214,17 @@ class SolVeltWalletManager(
             _state.value = WalletUiState.Connecting
             return try {
                 val result = client.signIn(activity, payload)
+                val activeCluster = _cluster.value
+                val authorizedPubkey = result.address.takeIf { it.isNotBlank() } ?: currentPubkey()
+                if (!authorizedPubkey.isNullOrBlank()) {
+                    userDisconnectedClusters = userDisconnectedClusters - activeCluster
+                    val existingLabel = lookupPersistedLabel(activeCluster, authorizedPubkey)
+                    selectedByCluster = selectedByCluster + (activeCluster to SelectedWalletRef(authorizedPubkey, existingLabel))
+                }
                 restoreConnected()
+                if (!authorizedPubkey.isNullOrBlank()) {
+                    onWalletAuthorized?.invoke(activeCluster, authorizedPubkey)
+                }
                 Result.success(result)
             } catch (e: CancellationException) {
                 restoreConnected()
@@ -163,6 +244,8 @@ class SolVeltWalletManager(
 
     /** Forgets the session locally only. The wallet-side token is not revoked. */
     suspend fun disconnect() = gate.withLock {
+        val activeCluster = _cluster.value
+        userDisconnectedClusters = userDisconnectedClusters + activeCluster
         try {
             client.disconnect()
         } catch (e: CancellationException) {
@@ -175,7 +258,7 @@ class SolVeltWalletManager(
 
     /**
      * Switches cluster while preserving the previous cluster's cached authorization.
-     * Restores any cached session for [target] without launching the wallet.
+     * Restores any cached MWA session or active persisted wallet for [target] without launching the wallet.
      */
     suspend fun selectCluster(target: ClusterConfig) = gate.withLock {
         if (target == _cluster.value) return@withLock
@@ -183,24 +266,55 @@ class SolVeltWalletManager(
         observer = null
         prefs.edit { putString(KEY_CLUSTER, target.name) }
         _cluster.value = target
-        _state.value = WalletUiState.Disconnected
+        _state.value = resolveConnectedState(target, authorization = null)
         val nextClient = newClient(target)
         client = nextClient
-        observe(nextClient)
+        observe(nextClient, target)
         restoreSafely(nextClient, target)
         restoreConnected()
     }
 
     /**
      * Signs a serialized, unsigned transaction via `signTransactions` and returns the signed bytes.
+     * Transparently connects via MWA first if only a persisted wallet is currently held.
      * Never broadcasts; the caller submits through the RPC/proxy.
      */
     suspend fun signTransaction(activity: ComponentActivity, unsignedTxBytes: ByteArray): Result<ByteArray> =
         gate.withLock {
-            val pubkey = currentPubkey()
+            val activeCluster = _cluster.value
+            val knownPubkey = currentPubkey()
+                ?: (_state.value as? WalletUiState.Connected)?.pubkey
+                ?: activePersistedWallet(activeCluster)?.address
                 ?: return@withLock Result.failure(IllegalStateException("Wallet is not connected"))
 
             refreshInstalledWallets()
+            if (client.authorization.value == null) {
+                _state.value = WalletUiState.Connecting
+                try {
+                    client.connect(activity)
+                    val authorizedPubkey = currentPubkey()
+                    if (!authorizedPubkey.isNullOrBlank()) {
+                        userDisconnectedClusters = userDisconnectedClusters - activeCluster
+                        val existingLabel = lookupPersistedLabel(activeCluster, authorizedPubkey)
+                        selectedByCluster = selectedByCluster + (activeCluster to SelectedWalletRef(authorizedPubkey, existingLabel))
+                        onWalletAuthorized?.invoke(activeCluster, authorizedPubkey)
+                    }
+                } catch (e: CancellationException) {
+                    restoreConnected()
+                    throw e
+                } catch (e: SeekerConnectException) {
+                    handleFailure(e, "connect")
+                    return@withLock Result.failure(e)
+                } catch (e: Exception) {
+                    Log.w(TAG, "connect before signTransactions failed", e)
+                    _state.value = WalletUiState.Error(e.message ?: "Wallet connection failed", knownPubkey)
+                    return@withLock Result.failure(e)
+                }
+            }
+
+            val pubkey = currentPubkey()
+                ?: return@withLock Result.failure(IllegalStateException("Wallet is not connected"))
+
             _state.value = WalletUiState.Signing(pubkey)
             try {
                 val signed = client.signTransactions(activity, listOf(unsignedTxBytes)).single()
@@ -219,7 +333,7 @@ class SolVeltWalletManager(
             }
         }
 
-    /** Dismisses an [WalletUiState.Error], returning to the state implied by the held session. */
+    /** Dismisses an [WalletUiState.Error], returning to the state implied by the held session or saved wallet. */
     fun clearError() {
         if (_state.value is WalletUiState.Error) restoreConnected()
     }
@@ -235,32 +349,101 @@ class SolVeltWalletManager(
         dialogs,
     )
 
-    private fun observe(target: SeekerConnect<ComponentActivity>) {
+    private fun observe(target: SeekerConnect<ComponentActivity>, targetCluster: ClusterConfig) {
         observer?.cancel()
         observer = target.authorization
             .onEach { authorization ->
-                val account = authorization?.accounts?.firstOrNull()
                 _state.value = when {
                     _state.value is WalletUiState.Connecting || _state.value is WalletUiState.Signing -> _state.value
-                    authorization == null || account == null -> WalletUiState.Disconnected
-                    else -> WalletUiState.Connected(account.address, authorization.authToken)
+                    _cluster.value != targetCluster -> _state.value
+                    else -> resolveConnectedState(targetCluster, authorization)
                 }
             }
             .launchIn(scope)
+    }
+
+    private fun activePersistedWallet(targetCluster: ClusterConfig): SavedWallet? {
+        val clusterWallets = persistedWallets.filter { it.toClusterConfigOrNull() == targetCluster }
+        val explicit = selectedByCluster[targetCluster]
+        if (explicit != null) {
+            clusterWallets.firstOrNull { it.address == explicit.address }?.let { return it }
+            return SavedWallet(
+                id = "selected-${targetCluster.proxyCluster}",
+                cluster = targetCluster.proxyCluster,
+                address = explicit.address,
+                label = explicit.label.orEmpty(),
+                isActive = true,
+            )
+        }
+        return clusterWallets.firstOrNull { it.isActive } ?: clusterWallets.firstOrNull()
+    }
+
+    private fun lookupPersistedLabel(targetCluster: ClusterConfig, address: String): String? =
+        persistedWallets.firstOrNull {
+            it.toClusterConfigOrNull() == targetCluster && it.address == address
+        }?.label?.takeIf { it.isNotBlank() }
+            ?: selectedByCluster[targetCluster]?.takeIf { it.address == address }?.label
+
+    private fun resolveConnectedState(
+        targetCluster: ClusterConfig,
+        authorization: com.solanamobile.seekerconnect.StoredAuthorization?,
+    ): WalletUiState {
+        val liveAccount = authorization?.accounts?.firstOrNull()
+        val explicit = selectedByCluster[targetCluster]
+
+        if (targetCluster !in userDisconnectedClusters && explicit != null && liveAccount?.address != explicit.address) {
+            return WalletUiState.Connected(
+                pubkey = explicit.address,
+                authToken = "",
+                walletLabel = explicit.label ?: lookupPersistedLabel(targetCluster, explicit.address),
+                hasLiveMwaSession = false,
+            )
+        }
+
+        if (authorization != null && liveAccount != null) {
+            val savedActive = persistedWallets
+                .filter { it.toClusterConfigOrNull() == targetCluster }
+                .firstOrNull { it.isActive }
+            if (targetCluster !in userDisconnectedClusters &&
+                savedActive != null &&
+                explicit == null &&
+                savedActive.address != liveAccount.address
+            ) {
+                return WalletUiState.Connected(
+                    pubkey = savedActive.address,
+                    authToken = "",
+                    walletLabel = savedActive.label.takeIf { it.isNotBlank() },
+                    hasLiveMwaSession = false,
+                )
+            }
+            return WalletUiState.Connected(
+                pubkey = liveAccount.address,
+                authToken = authorization.authToken,
+                walletLabel = lookupPersistedLabel(targetCluster, liveAccount.address),
+                hasLiveMwaSession = true,
+            )
+        }
+
+        if (targetCluster !in userDisconnectedClusters) {
+            val fallback = activePersistedWallet(targetCluster)
+            if (fallback != null) {
+                return WalletUiState.Connected(
+                    pubkey = fallback.address,
+                    authToken = "",
+                    walletLabel = fallback.label.takeIf { it.isNotBlank() },
+                    hasLiveMwaSession = false,
+                )
+            }
+        }
+
+        return WalletUiState.Disconnected
     }
 
     private fun currentPubkey(): String? =
         client.authorization.value?.accounts?.firstOrNull()?.address
 
     private fun restoreConnected() {
-        val authorization = client.authorization.value
-        val account = authorization?.accounts?.firstOrNull()
-        _state.value =
-            if (authorization == null || account == null) {
-                WalletUiState.Disconnected
-            } else {
-                WalletUiState.Connected(account.address, authorization.authToken)
-            }
+        _state.value = resolveConnectedState(_cluster.value, client.authorization.value)
     }
 
     private suspend fun restoreSafely(target: SeekerConnect<ComponentActivity>, expectedCluster: ClusterConfig) {
@@ -269,7 +452,7 @@ class SolVeltWalletManager(
             if (restored != null && restored.chain != expectedCluster.seekerChain) {
                 Log.w(TAG, "Discarding cached session for chain ${restored.chain} (expected ${expectedCluster.seekerChain})")
                 target.disconnect()
-                _state.value = WalletUiState.Disconnected
+                _state.value = resolveConnectedState(expectedCluster, authorization = null)
             }
         } catch (e: CancellationException) {
             throw e

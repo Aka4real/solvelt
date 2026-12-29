@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,12 +72,14 @@ import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.wallet.InstalledWalletInfo
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.account.AccountPreferences
 import com.solvelt.app.feature.account.AccountRole
 import com.solvelt.app.feature.account.AccountUiState
 import com.solvelt.app.feature.account.AuthEntryMode
 import com.solvelt.app.feature.account.AuthOnboardingScreen
 import com.solvelt.app.feature.account.AuthSessionState
 import com.solvelt.app.feature.account.MerchantDraft
+import com.solvelt.app.feature.account.MerchantTier
 import com.solvelt.app.feature.account.SettingsScreen
 import com.solvelt.app.feature.account.UserDraft
 import com.solvelt.app.feature.lensrug.LensRugHistoryItem
@@ -148,6 +152,9 @@ data class TapSettleCallbacks(
     val onSwitchToMainnet: () -> Unit = {},
     val onSwitchClusterAndLoadPendingUri: () -> Unit = {},
     val onToggleMerchantAutoWatch: () -> Unit = {},
+    val onSelectSpendWallet: (walletId: String) -> Unit = {},
+    val onStartMerchantCreation: (MerchantTier) -> Unit = {},
+    val onToggleHideBuyerBalances: () -> Unit = {},
 )
 
 data class LensRugCallbacks(
@@ -209,6 +216,16 @@ data class AccountCallbacks(
     val onRefreshProfile: () -> Unit = {},
     val onSignOut: () -> Unit = {},
     val onClearMessages: () -> Unit = {},
+    val onStartMerchantCreation: (MerchantTier) -> Unit = {},
+    val onAddManualWallet: (cluster: ClusterConfig, address: String, label: String, setActive: Boolean) -> Unit = { _, _, _, _ -> },
+    val onConnectAndAddWallet: (cluster: ClusterConfig, label: String) -> Unit = { _, _ -> },
+    val onSelectSpendWallet: (walletId: String) -> Unit = {},
+    val onRemoveSavedWallet: (walletId: String) -> Unit = {},
+    val onUpdatePreferences: ((AccountPreferences) -> AccountPreferences) -> Unit = {},
+    val onLoadActiveSessions: () -> Unit = {},
+    val onRevokeOtherSessions: () -> Unit = {},
+    val onTestSoundbox: () -> Unit = {},
+    val onConsumeExpandedSection: () -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -233,6 +250,7 @@ fun SolVeltApp(
     onDisconnect: () -> Unit,
     onDismissError: () -> Unit,
     onTestSignAndBroadcast: () -> Unit,
+    settingsExpandedSection: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val tabs = SolVeltTab.entries
@@ -433,6 +451,9 @@ fun SolVeltApp(
                                     onSwitchToMainnet = tapSettleCallbacks.onSwitchToMainnet,
                                     onSwitchClusterAndLoadPendingUri = tapSettleCallbacks.onSwitchClusterAndLoadPendingUri,
                                     onToggleMerchantAutoWatch = tapSettleCallbacks.onToggleMerchantAutoWatch,
+                                    onSelectSpendWallet = tapSettleCallbacks.onSelectSpendWallet,
+                                    onStartMerchantCreation = tapSettleCallbacks.onStartMerchantCreation,
+                                    onToggleHideBuyerBalances = tapSettleCallbacks.onToggleHideBuyerBalances,
                                 )
                             }
                         }
@@ -528,6 +549,17 @@ fun SolVeltApp(
                                 testTx = testTx,
                                 walletConnected = wallet is WalletUiState.Connected,
                                 onTestSignAndBroadcast = onTestSignAndBroadcast,
+                                onStartMerchantCreation = accountCallbacks.onStartMerchantCreation,
+                                onAddManualWallet = accountCallbacks.onAddManualWallet,
+                                onConnectAndAddWallet = accountCallbacks.onConnectAndAddWallet,
+                                onSelectSpendWallet = accountCallbacks.onSelectSpendWallet,
+                                onRemoveSavedWallet = accountCallbacks.onRemoveSavedWallet,
+                                onUpdatePreferences = accountCallbacks.onUpdatePreferences,
+                                onLoadActiveSessions = accountCallbacks.onLoadActiveSessions,
+                                onRevokeOtherSessions = accountCallbacks.onRevokeOtherSessions,
+                                onTestSoundbox = accountCallbacks.onTestSoundbox,
+                                initialExpandedSection = settingsExpandedSection,
+                                onConsumeExpandedSection = accountCallbacks.onConsumeExpandedSection,
                             )
                         }
                     }
@@ -653,6 +685,7 @@ private fun WalletTopPill(
         is WalletUiState.Error -> wallet.pubkey
         WalletUiState.Disconnected, WalletUiState.Connecting -> null
     }
+    val walletLabel = (wallet as? WalletUiState.Connected)?.walletLabel?.trim()?.takeIf { it.isNotEmpty() }
     val isConnectingOrSigning = wallet is WalletUiState.Connecting || wallet is WalletUiState.Signing
 
     Box {
@@ -702,13 +735,20 @@ private fun WalletTopPill(
             }
             else -> {
                 val short = "${pubkey.take(4)}…${pubkey.takeLast(4)}"
+                val pillText = when {
+                    copied -> "Copied"
+                    walletLabel != null -> walletLabel
+                    else -> short
+                }
                 Surface(
                     onClick = { menuExpanded = true },
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.heightIn(min = 34.dp),
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .widthIn(max = 136.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -722,9 +762,12 @@ private fun WalletTopPill(
                                 .background(MaterialTheme.semantic.success),
                         )
                         Text(
-                            text = if (copied) "Copied" else short,
+                            text = pillText,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         Text(
                             text = "▾",
@@ -739,7 +782,11 @@ private fun WalletTopPill(
                     onDismissRequest = { menuExpanded = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Copy address") },
+                        text = {
+                            Text(
+                                if (walletLabel != null) "Copy address ($short)" else "Copy address",
+                            )
+                        },
                         onClick = {
                             scope.launch {
                                 clipboard.setClipEntry(

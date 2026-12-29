@@ -15,6 +15,7 @@ import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solvelt.app.core.wallet.SolVeltWalletDialogs
+import com.solvelt.app.feature.account.SettingsSectionKeys
 import com.solvelt.app.ui.AccountCallbacks
 import com.solvelt.app.ui.LensRugCallbacks
 import com.solvelt.app.ui.PulseCallbacks
@@ -76,6 +77,7 @@ class MainActivity : ComponentActivity() {
                 val cluster by viewModel.cluster.collectAsStateWithLifecycle()
                 val testTx by viewModel.testTx.collectAsStateWithLifecycle()
                 val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+                val settingsExpandedSection by viewModel.settingsExpandedSection.collectAsStateWithLifecycle()
                 val tapSettle by viewModel.tapSettleState.collectAsStateWithLifecycle()
                 val lensRug by viewModel.lensRugState.collectAsStateWithLifecycle()
                 val pulse by viewModel.pulseState.collectAsStateWithLifecycle()
@@ -96,6 +98,7 @@ class MainActivity : ComponentActivity() {
                         testTx = testTx,
                         selectedTab = selectedTab,
                         onSelectTab = viewModel::selectTab,
+                        settingsExpandedSection = settingsExpandedSection,
                         tapSettle = tapSettle,
                         tapSettleCallbacks = TapSettleCallbacks(
                             onSelectMode = viewModel::selectTapSettleMode,
@@ -126,7 +129,7 @@ class MainActivity : ComponentActivity() {
                             onSelectSplitCount = viewModel::selectTapSettleSplitCount,
                             onItemNoteChange = viewModel::updateTapSettleItemNote,
                             onClearReceiptHistory = viewModel::clearTapSettleReceipts,
-                            onOpenMerchantSettings = { viewModel.selectTab(SolVeltTab.Settings) },
+                            onOpenMerchantSettings = { viewModel.openSettingsSection(SettingsSectionKeys.MERCHANT) },
                             onToggleSoundbox = viewModel::toggleTapSettleSoundbox,
                             onTestSoundbox = viewModel::testTapSettleSoundbox,
                             onSelectPosInputMode = viewModel::selectPosInputMode,
@@ -148,6 +151,9 @@ class MainActivity : ComponentActivity() {
                             onSwitchToMainnet = viewModel::switchClusterToMainnetFromSweep,
                             onSwitchClusterAndLoadPendingUri = viewModel::switchClusterAndLoadPendingUri,
                             onToggleMerchantAutoWatch = viewModel::toggleMerchantAutoWatch,
+                            onSelectSpendWallet = viewModel::selectSpendWallet,
+                            onStartMerchantCreation = viewModel::startMerchantCreation,
+                            onToggleHideBuyerBalances = viewModel::toggleTapSettleHideBuyerBalances,
                         ),
                         lensRug = lensRug,
                         lensRugCallbacks = LensRugCallbacks(
@@ -209,6 +215,18 @@ class MainActivity : ComponentActivity() {
                             onRefreshProfile = viewModel::refreshAccountProfile,
                             onSignOut = viewModel::signOutAccount,
                             onClearMessages = viewModel::clearAccountMessages,
+                            onStartMerchantCreation = viewModel::startMerchantCreation,
+                            onAddManualWallet = viewModel::addManualWallet,
+                            onConnectAndAddWallet = { targetCluster, label ->
+                                viewModel.connectAndAddWallet(this, targetCluster, label)
+                            },
+                            onSelectSpendWallet = viewModel::selectSpendWallet,
+                            onRemoveSavedWallet = viewModel::removeSavedWallet,
+                            onUpdatePreferences = viewModel::updateAccountPreferences,
+                            onLoadActiveSessions = viewModel::loadActiveSessions,
+                            onRevokeOtherSessions = viewModel::revokeOtherSessions,
+                            onTestSoundbox = viewModel::testTapSettleSoundbox,
+                            onConsumeExpandedSection = viewModel::consumeSettingsExpandedSection,
                         ),
                         onSelectCluster = viewModel::selectCluster,
                         onConnect = { viewModel.connect(this) },

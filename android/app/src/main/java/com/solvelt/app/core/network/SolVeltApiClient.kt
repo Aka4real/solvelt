@@ -143,6 +143,7 @@ data class LiquidTokenDto(
     val valueUsd: String? = null,
     val totalReserveInUsd: String? = null,
     val coingeckoCoinId: String? = null,
+    val h24PriceChangePercentage: String? = null,
 )
 
 @Serializable
@@ -600,6 +601,70 @@ data class MerchantProfileDto(
     val isRegistered: Boolean = false,
     val createdAt: String = "",
     val updatedAt: String = "",
+    val merchantTier: String = "commercial",
+)
+
+@Serializable
+data class UserWalletDto(
+    val id: String,
+    val cluster: String,
+    val address: String,
+    val label: String = "",
+    val isActive: Boolean = false,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class AccountPreferencesDto(
+    val defaultCurrency: String = "ngn",
+    val defaultSlippageBps: Int = 100,
+    val autoWatchPayments: Boolean = true,
+    val cloudReceiptsEnabled: Boolean = true,
+    val requireConfirmHighValue: Boolean = true,
+    val hideBalancesByDefault: Boolean = false,
+    val soundboxEnabled: Boolean = true,
+    val notifyPaymentConfirmed: Boolean = true,
+    val notifyFraudAlerts: Boolean = true,
+    val notifyWatchlistMovers: Boolean = true,
+    val notifySecurityAlerts: Boolean = true,
+)
+
+@Serializable
+data class AddUserWalletRequestDto(
+    val cluster: String,
+    val address: String,
+    val label: String = "",
+    val setActive: Boolean = true,
+)
+
+@Serializable
+data class UserWalletsResponseDto(
+    val wallets: List<UserWalletDto> = emptyList(),
+    val user: UserProfileDto? = null,
+    val merchant: MerchantProfileDto? = null,
+)
+
+@Serializable
+data class UpdatePreferencesResponseDto(
+    val preferences: AccountPreferencesDto = AccountPreferencesDto(),
+    val user: UserProfileDto? = null,
+    val merchant: MerchantProfileDto? = null,
+    val wallets: List<UserWalletDto>? = null,
+)
+
+@Serializable
+data class AccountSessionInfoDto(
+    val id: String,
+    val deviceLabel: String = "Android",
+    val createdAt: String = "",
+    val expiresAt: String = "",
+    val isCurrent: Boolean = false,
+)
+
+@Serializable
+data class AccountSessionsResponseDto(
+    val sessions: List<AccountSessionInfoDto> = emptyList(),
 )
 
 @Serializable
@@ -609,12 +674,16 @@ data class AuthSessionResponseDto(
     val isNewUser: Boolean = false,
     val user: UserProfileDto,
     val merchant: MerchantProfileDto,
+    val wallets: List<UserWalletDto> = emptyList(),
+    val preferences: AccountPreferencesDto = AccountPreferencesDto(),
 )
 
 @Serializable
 data class ProfileEnvelopeResponseDto(
     val user: UserProfileDto,
     val merchant: MerchantProfileDto,
+    val wallets: List<UserWalletDto> = emptyList(),
+    val preferences: AccountPreferencesDto = AccountPreferencesDto(),
 )
 
 @Serializable
@@ -676,6 +745,7 @@ data class WalletVerifyRequestDto(
     val signatureBase64: String,
     val linkToCurrentSession: Boolean = false,
     val deviceLabel: String = "Android",
+    val cluster: String? = null,
 )
 
 @Serializable
@@ -707,6 +777,7 @@ data class UpdateMerchantProfileRequestDto(
     val logoBase64: String,
     val isRegistered: Boolean,
     val completeOnboarding: Boolean? = null,
+    val merchantTier: String = "commercial",
 )
 
 @Serializable
@@ -1032,6 +1103,80 @@ class SolVeltApiClient(
         val response = client.post("$cleanBase/v1/profile/onboarding/complete") {
             header(HttpHeaders.Accept, ContentType.Application.Json)
             header(HttpHeaders.Authorization, "Bearer $bearerToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun fetchUserWallets(authToken: String): UserWalletsResponseDto {
+        val response = client.get("$cleanBase/v1/profile/wallets") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $authToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun addUserWallet(
+        authToken: String,
+        req: AddUserWalletRequestDto,
+    ): UserWalletsResponseDto {
+        val response = client.post("$cleanBase/v1/profile/wallets") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $authToken")
+            setBody(req)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun setActiveUserWallet(
+        authToken: String,
+        walletId: String,
+    ): UserWalletsResponseDto {
+        val encodedId = walletId.trim().encodeURLPathPart()
+        val response = client.put("$cleanBase/v1/profile/wallets/$encodedId/active") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $authToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun deleteUserWallet(
+        authToken: String,
+        walletId: String,
+    ): UserWalletsResponseDto {
+        val encodedId = walletId.trim().encodeURLPathPart()
+        val response = client.delete("$cleanBase/v1/profile/wallets/$encodedId") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $authToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun updateAccountPreferences(
+        authToken: String,
+        prefs: AccountPreferencesDto,
+    ): UpdatePreferencesResponseDto {
+        val response = client.put("$cleanBase/v1/profile/preferences") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $authToken")
+            setBody(prefs)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun fetchAccountSessions(authToken: String): AccountSessionsResponseDto {
+        val response = client.get("$cleanBase/v1/profile/sessions") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $authToken")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun revokeOtherSessions(authToken: String): OkResponseDto {
+        val response = client.post("$cleanBase/v1/auth/logout-others") {
+            header(HttpHeaders.Accept, ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer $authToken")
         }
         return decodeOrThrow(response)
     }

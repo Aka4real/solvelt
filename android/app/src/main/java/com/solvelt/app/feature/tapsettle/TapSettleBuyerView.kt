@@ -2,8 +2,16 @@ package com.solvelt.app.feature.tapsettle
 
 import android.content.ClipboardManager
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,36 +19,49 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +74,8 @@ import com.solvelt.app.core.solana.SolanaPda
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
 import com.solvelt.app.core.ui.VerifiedPaidCelebration
 import com.solvelt.app.core.wallet.WalletUiState
+import com.solvelt.app.feature.account.SavedWallet
+import com.solvelt.app.ui.theme.SolVeltSpacing
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.semantic
 import java.util.Locale
@@ -67,6 +90,8 @@ internal fun BuyerModeContent(
     cluster: ClusterConfig,
     wallet: WalletUiState,
     onConnect: () -> Unit,
+    onSelectSpendWallet: (walletId: String) -> Unit,
+    onToggleHideBuyerBalances: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onManualUriChange: (String) -> Unit,
     onIngestUri: (String) -> Unit,
@@ -86,13 +111,48 @@ internal fun BuyerModeContent(
         is WalletUiState.Error -> wallet.pubkey
         WalletUiState.Connecting, WalletUiState.Disconnected -> null
     }
+    val connectedWalletLabel = (wallet as? WalletUiState.Connected)?.walletLabel
+
+    var showWalletPicker by remember { mutableStateOf(false) }
+
+    if (showWalletPicker) {
+        SpendWalletPickerSheet(
+            cluster = cluster,
+            activePubkey = connectedPubkey,
+            savedWallets = uiState.savedWalletsForCluster,
+            onSelectWallet = { walletId ->
+                showWalletPicker = false
+                onSelectSpendWallet(walletId)
+            },
+            onConnectOrAddWallet = {
+                showWalletPicker = false
+                onConnect()
+            },
+            onDismiss = { showWalletPicker = false },
+        )
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
     ) {
         when {
             invoice == null -> {
+                PayWalletBalanceHeroCard(
+                    walletPubkey = connectedPubkey,
+                    walletLabel = connectedWalletLabel,
+                    savedWallets = uiState.savedWalletsForCluster,
+                    cluster = cluster,
+                    tokens = uiState.buyerTokens,
+                    loading = uiState.buyerTokensLoading,
+                    error = uiState.buyerTokensError,
+                    hideBalances = uiState.hideBuyerBalances,
+                    onOpenWalletPicker = { showWalletPicker = true },
+                    onToggleHideBalances = onToggleHideBuyerBalances,
+                    onConnect = onConnect,
+                    onRefresh = onRefreshBuyerTokens,
+                    onVerifyTokenInLensRug = onVerifyTokenInLensRug,
+                )
                 BuyerLaunchpadView(
                     manualUriInput = uiState.manualUriInput,
                     isBusy = uiState.isBusy,
@@ -100,16 +160,6 @@ internal fun BuyerModeContent(
                     onOpenQrScanner = onOpenQrScanner,
                     onManualUriChange = onManualUriChange,
                     onIngestUri = onIngestUri,
-                )
-                BuyerWalletAssetsCard(
-                    walletPubkey = connectedPubkey,
-                    cluster = cluster,
-                    tokens = uiState.buyerTokens,
-                    loading = uiState.buyerTokensLoading,
-                    error = uiState.buyerTokensError,
-                    onConnect = onConnect,
-                    onRefresh = onRefreshBuyerTokens,
-                    onVerifyTokenInLensRug = onVerifyTokenInLensRug,
                 )
             }
             invoice.stage == PaymentStage.CREATED || invoice.stage == PaymentStage.QUOTED -> {
@@ -147,6 +197,451 @@ internal fun BuyerModeContent(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun PayWalletBalanceHeroCard(
+    walletPubkey: String?,
+    walletLabel: String?,
+    savedWallets: List<SavedWallet>,
+    cluster: ClusterConfig,
+    tokens: List<LiquidTokenDto>,
+    loading: Boolean,
+    error: String?,
+    hideBalances: Boolean,
+    onOpenWalletPicker: () -> Unit,
+    onToggleHideBalances: () -> Unit,
+    onConnect: () -> Unit,
+    onRefresh: () -> Unit,
+    onVerifyTokenInLensRug: (mint: String, symbol: String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val sem = MaterialTheme.semantic
+    val activeSavedWallet = remember(savedWallets, walletPubkey) {
+        savedWallets.firstOrNull { walletPubkey != null && it.address == walletPubkey }
+            ?: savedWallets.firstOrNull { it.isActive }
+    }
+    val pillTitle = when {
+        !activeSavedWallet?.label.isNullOrBlank() -> activeSavedWallet.label.trim()
+        !walletLabel.isNullOrBlank() -> walletLabel.trim()
+        walletPubkey != null -> shortenAddress(walletPubkey, 4, 4)
+        else -> "Select Wallet"
+    }
+    val clusterDotColor = if (cluster == ClusterConfig.DEVNET) sem.sandbox else sem.success
+    val totalHeroText = when {
+        walletPubkey == null -> if (hideBalances) MASKED_BALANCE_TEXT else "Not connected"
+        loading && tokens.isEmpty() -> if (hideBalances) MASKED_BALANCE_TEXT else "Syncing…"
+        else -> formatBuyerTotalUsdBalance(tokens, hidden = hideBalances)
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            cs.primary.copy(alpha = 0.12f),
+                            cs.tertiary.copy(alpha = 0.04f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+                .padding(SolVeltSpacing.xl),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
+            ) {
+                // Top row: active spend wallet pill (opens switcher sheet) + 48dp Hide/View toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        onClick = onOpenWalletPicker,
+                        shape = RoundedCornerShape(999.dp),
+                        color = cs.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                        modifier = Modifier.heightIn(min = 42.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Canvas(modifier = Modifier.size(8.dp)) {
+                                drawCircle(color = clusterDotColor)
+                            }
+                            Text(
+                                text = pillTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            ChevronDownGlyph(tint = cs.onSurfaceVariant, modifier = Modifier.size(12.dp))
+                        }
+                    }
+
+                    Surface(
+                        onClick = onToggleHideBalances,
+                        shape = CircleShape,
+                        color = cs.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics {
+                                contentDescription = if (hideBalances) "Show balances" else "Hide balances"
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            EyeGlyph(
+                                hidden = hideBalances,
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Primary hero spendable USD readout + subtle refresh pill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = "Spendable balance · ${cluster.label}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                        Text(
+                            text = totalHeroText,
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = if (walletPubkey != null) cs.onSurface else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (walletPubkey != null) {
+                        Surface(
+                            onClick = onRefresh,
+                            enabled = !loading,
+                            shape = RoundedCornerShape(999.dp),
+                            color = cs.surfaceContainerHigh,
+                            modifier = Modifier.heightIn(min = 40.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (loading) {
+                                    LoadingIndicator(modifier = Modifier.size(14.dp))
+                                } else {
+                                    RefreshGlyph(tint = cs.primary, modifier = Modifier.size(14.dp))
+                                }
+                                Text(
+                                    text = if (loading) "Syncing" else "Refresh",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Unified compact token rows inside the same card
+                when {
+                    walletPubkey == null -> {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = cs.surfaceContainer,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(SolVeltSpacing.lg),
+                                verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+                            ) {
+                                Text(
+                                    text = "Connect your Seeker or MWA wallet to view USDC, SOL, and spendable tokens.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                Button(
+                                    onClick = onConnect,
+                                    shapes = ButtonDefaults.shapes(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 50.dp),
+                                ) {
+                                    WalletGlyph(tint = cs.onPrimary, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Connect Seeker / MWA Wallet",
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    loading && tokens.isEmpty() -> {
+                        Row(
+                            modifier = Modifier.padding(vertical = SolVeltSpacing.xs),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LoadingIndicator(modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Fetching liquid token balances…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    error != null && tokens.isEmpty() -> {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.error,
+                        )
+                    }
+                    tokens.isEmpty() -> {
+                        Text(
+                            text = "No spendable balances found on ${cluster.label} yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            val visibleTokens = tokens.take(6)
+                            visibleTokens.forEachIndexed { idx, token ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TokenAvatarBadge(
+                                        symbol = token.symbol.ifBlank { "?" },
+                                        isRwa = token.tokenType.equals("rwa", ignoreCase = true),
+                                        isNativeSol = token.mint == SolanaPda.SOL_MINT_BASE58,
+                                        size = 36.dp,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = token.symbol.ifBlank { shortenAddress(token.mint, 4, 4) },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = formatTokenBalanceLine(token, hidden = hideBalances),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            onVerifyTokenInLensRug(
+                                                token.mint,
+                                                token.symbol.ifBlank { shortenAddress(token.mint, 4, 4) },
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = cs.surfaceContainerHigh,
+                                        modifier = Modifier.heightIn(min = 38.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            SearchInspectGlyph(tint = cs.primary, modifier = Modifier.size(12.dp))
+                                            Text(
+                                                text = "X-Ray",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = cs.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (idx < visibleTokens.lastIndex) {
+                                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.25f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                CoinGeckoAttributionChip(isOnchainDex = cluster != ClusterConfig.DEVNET)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SpendWalletPickerSheet(
+    cluster: ClusterConfig,
+    activePubkey: String?,
+    savedWallets: List<SavedWallet>,
+    onSelectWallet: (walletId: String) -> Unit,
+    onConnectOrAddWallet: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = SolVeltSpacing.xl)
+                .padding(bottom = SolVeltSpacing.xxl),
+            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Spend Wallet · ${cluster.label}",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Choose which wallet pays invoices on ${cluster.label}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+
+            if (savedWallets.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = cs.surfaceContainerLow,
+                ) {
+                    Text(
+                        text = if (activePubkey != null) {
+                            "Active wallet: ${shortenAddress(activePubkey, 6, 6)}"
+                        } else {
+                            "No saved ${cluster.label} wallets yet. Connect a wallet to add one."
+                        },
+                        modifier = Modifier.padding(SolVeltSpacing.lg),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm)) {
+                    savedWallets.forEach { saved ->
+                        val selected = (activePubkey != null && saved.address == activePubkey) ||
+                            (activePubkey == null && saved.isActive)
+                        Surface(
+                            onClick = { onSelectWallet(saved.id) },
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (selected) cs.primaryContainer else cs.surfaceContainerLow,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 64.dp)
+                                    .padding(horizontal = SolVeltSpacing.lg, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(38.dp),
+                                    shape = CircleShape,
+                                    color = if (selected) cs.primary else cs.surfaceContainerHigh,
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        WalletGlyph(
+                                            tint = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = saved.label.ifBlank { shortenAddress(saved.address, 6, 6) },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = shortenAddress(saved.address, 6, 6),
+                                        style = SolVeltTextStyles.Address,
+                                        color = if (selected) {
+                                            cs.onPrimaryContainer.copy(alpha = 0.8f)
+                                        } else {
+                                            cs.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                                if (selected) {
+                                    CheckCircleGlyph(
+                                        tint = cs.onPrimary,
+                                        fillColor = cs.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onConnectOrAddWallet,
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+            ) {
+                PlusGlyph(tint = cs.onPrimary, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Connect / Add Wallet", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 private fun BuyerLaunchpadView(
     manualUriInput: String,
     isBusy: Boolean,
@@ -156,49 +651,43 @@ private fun BuyerLaunchpadView(
     onIngestUri: (String) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
     val context = LocalContext.current
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         color = cs.surfaceContainerLow,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
-        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(SolVeltSpacing.xl),
+            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(42.dp),
                     shape = RoundedCornerShape(14.dp),
                     color = cs.primaryContainer,
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        QrScanGlyph(tint = cs.onPrimaryContainer, modifier = Modifier.size(22.dp))
+                    Box(contentAlignment = Alignment.Center) {
+                        QrScanGlyph(tint = cs.onPrimaryContainer, modifier = Modifier.size(20.dp))
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Instant Solana Pay Checkout",
+                        text = "Scan & Pay",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = if (nfcAvailable) {
-                            "Tap an HCE terminal, scan QR, or paste link"
-                        } else {
-                            "Scan a merchant QR or paste a Solana Pay link"
-                        },
+                        text = "Instant Solana Pay checkout",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -222,13 +711,32 @@ private fun BuyerLaunchpadView(
                 )
             }
 
-            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+            if (nfcAvailable) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = cs.secondaryContainer.copy(alpha = 0.72f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NfcWaveGlyph(tint = cs.onSecondaryContainer, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = "NFC tap-to-pay ready",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = manualUriInput,
                 onValueChange = onManualUriChange,
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 label = { Text("Paste Solana Pay URI") },
                 placeholder = { Text("solana:merchant?amount=15.00&spl-token=…") },
                 textStyle = SolVeltTextStyles.Address,
@@ -254,195 +762,22 @@ private fun BuyerLaunchpadView(
                 },
             )
 
-            OutlinedButton(
-                onClick = { onIngestUri(manualUriInput.trim()) },
-                enabled = !isBusy && manualUriInput.trim().startsWith("solana:", ignoreCase = true),
-                shapes = ButtonDefaults.shapes(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
+            AnimatedVisibility(
+                visible = manualUriInput.trim().isNotEmpty(),
+                enter = fadeIn(motion.fastEffectsSpec()) + expandVertically(motion.fastSpatialSpec()),
+                exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.fastSpatialSpec()),
             ) {
-                Text("Load Payment Link")
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun BuyerWalletAssetsCard(
-    walletPubkey: String?,
-    cluster: ClusterConfig,
-    tokens: List<LiquidTokenDto>,
-    loading: Boolean,
-    error: String?,
-    onConnect: () -> Unit,
-    onRefresh: () -> Unit,
-    onVerifyTokenInLensRug: (mint: String, symbol: String) -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = cs.surfaceContainerLow,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = "Spendable Wallet Assets",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = if (walletPubkey != null) {
-                            "${shortenAddress(walletPubkey, 5, 5)} · ${cluster.label}"
-                        } else {
-                            "Connect Seeker or MWA wallet to pay"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-                if (walletPubkey != null) {
-                    TextButton(
-                        onClick = onRefresh,
-                        enabled = !loading,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(if (loading) "Loading…" else "Refresh")
-                    }
+                OutlinedButton(
+                    onClick = { onIngestUri(manualUriInput.trim()) },
+                    enabled = !isBusy && manualUriInput.trim().startsWith("solana:", ignoreCase = true),
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    Text("Load Payment Link", fontWeight = FontWeight.SemiBold)
                 }
             }
-
-            when {
-                walletPubkey == null -> {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = cs.surfaceContainer,
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "Connect your wallet to view USDC, SOL, and verified liquid tokens available for instant checkout.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                            )
-                            Button(
-                                onClick = onConnect,
-                                shapes = ButtonDefaults.shapes(),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    text = "Connect Seeker / MWA Wallet",
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
-                }
-                loading && tokens.isEmpty() -> {
-                    Row(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LoadingIndicator(modifier = Modifier.size(18.dp))
-                        Text(
-                            text = "Fetching liquid token balances…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                }
-                error != null && tokens.isEmpty() -> {
-                    Text(
-                        text = error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.error,
-                    )
-                }
-                tokens.isEmpty() -> {
-                    Text(
-                        text = "No spendable balances found on ${cluster.label} yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-                else -> {
-                    tokens.take(6).forEach { token ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TokenAvatarBadge(
-                                symbol = token.symbol.ifBlank { "?" },
-                                isRwa = token.tokenType.equals("rwa", ignoreCase = true),
-                                isNativeSol = token.mint == SolanaPda.SOL_MINT_BASE58,
-                                size = 36.dp,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = token.symbol.ifBlank { shortenAddress(token.mint, 4, 4) },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = formatTokenBalanceLine(token),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Surface(
-                                onClick = {
-                                    onVerifyTokenInLensRug(
-                                        token.mint,
-                                        token.symbol.ifBlank { shortenAddress(token.mint, 4, 4) },
-                                    )
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = cs.surfaceContainerHigh,
-                                modifier = Modifier.heightIn(min = 38.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    SearchInspectGlyph(tint = cs.primary, modifier = Modifier.size(12.dp))
-                                    Text(
-                                        text = "X-Ray",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = cs.primary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            CoinGeckoAttributionChip(isOnchainDex = cluster != ClusterConfig.DEVNET)
         }
     }
 }
@@ -478,14 +813,13 @@ private fun BuyerCheckoutSheet(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         color = cs.surfaceContainerLow,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
-        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(SolVeltSpacing.xl),
+            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
         ) {
             InvoiceMerchantBrandingBanner(
                 profile = invoice.merchantProfile,
@@ -644,6 +978,7 @@ private fun BuyerCheckoutSheet(
                         token = token,
                         selected = invoice.selectedInputMint == token.mint,
                         enabled = !uiState.isBusy,
+                        hideBalances = uiState.hideBuyerBalances,
                         onSelect = { onSelectBuyerToken(token) },
                         onVerifyInLensRug = {
                             onVerifyTokenInLensRug(
@@ -708,6 +1043,7 @@ private fun PayTokenTile(
     token: LiquidTokenDto,
     selected: Boolean,
     enabled: Boolean,
+    hideBalances: Boolean,
     onSelect: () -> Unit,
     onVerifyInLensRug: () -> Unit,
 ) {
@@ -716,11 +1052,11 @@ private fun PayTokenTile(
     Surface(
         onClick = onSelect,
         enabled = enabled,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = if (selected) cs.primaryContainer else cs.surfaceContainer,
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.65f),
+            color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.4f),
         ),
     ) {
         Column(
@@ -769,7 +1105,7 @@ private fun PayTokenTile(
                     maxLines = 1,
                 )
                 Text(
-                    text = formatTokenBalanceLine(token),
+                    text = formatTokenBalanceLine(token, hidden = hideBalances),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.85f) else cs.onSurfaceVariant,
                     maxLines = 1,
@@ -1062,14 +1398,13 @@ internal fun SettlementOutcomeCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         color = cs.surfaceContainerLow,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
-        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(SolVeltSpacing.xl),
+            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
         ) {
             InvoiceMerchantBrandingBanner(
                 profile = invoice.merchantProfile,
@@ -1359,14 +1694,6 @@ private fun OutcomeRow(label: String, value: String) {
             color = cs.onSurface,
         )
     }
-}
-
-private fun formatTokenBalanceLine(token: LiquidTokenDto): String {
-    val bal = token.balance.takeIf { it.isNotBlank() && it != "—" } ?: return token.name.ifBlank { "Balance loading" }
-    val usd = token.valueUsd?.toDoubleOrNull()?.let { v ->
-        if (v > 0.0) " ($${String.format(Locale.US, "%.2f", v)})" else ""
-    }.orEmpty()
-    return "$bal$usd"
 }
 
 private fun buildFallbackReceiptRecord(

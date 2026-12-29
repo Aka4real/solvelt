@@ -55,6 +55,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -74,6 +75,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -86,6 +89,8 @@ import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.feature.account.MerchantLogoAvatar
+import com.solvelt.app.feature.account.MerchantTier
+import com.solvelt.app.ui.theme.SolVeltSpacing
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.semantic
 import java.text.NumberFormat
@@ -93,13 +98,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
-
-private enum class PosModifierTray {
-    TIP,
-    SPLIT,
-    NOTE,
-    RECIPIENT,
-}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -147,12 +145,25 @@ internal fun MerchantModeContent(
 ) {
     var showCurrencyPicker by remember { mutableStateOf(false) }
     var showReceiptsSheet by remember { mutableStateOf(false) }
+    var showToolsSheet by remember { mutableStateOf(false) }
 
     val connectedPubkey = when (wallet) {
         is WalletUiState.Connected -> wallet.pubkey
         is WalletUiState.Signing -> wallet.pubkey
         is WalletUiState.Error -> wallet.pubkey
         WalletUiState.Connecting, WalletUiState.Disconnected -> null
+    }
+
+    val registeredProfile = uiState.merchantProfile.takeIf { it.hasBusinessDetails }
+    val activeTaxBps = registeredProfile?.taxRateBps ?: 0
+    val rawAmount = uiState.amountInput.toDoubleOrNull() ?: 0.0
+    val breakdown = remember(rawAmount, activeTaxBps, uiState.tipPercent, uiState.splitCount) {
+        TapSettleStateMachine.computeInvoiceBreakdown(
+            baseFiatAmount = rawAmount,
+            taxRateBps = activeTaxBps,
+            tipPercent = uiState.tipPercent,
+            splitCount = uiState.splitCount,
+        )
     }
 
     if (showCurrencyPicker) {
@@ -163,6 +174,35 @@ internal fun MerchantModeContent(
             onRefreshRates = onRefreshRates,
             onSelectCurrency = onSelectCurrency,
             onDismiss = { showCurrencyPicker = false },
+        )
+    }
+
+    if (showToolsSheet) {
+        PosToolsMenuSheet(
+            uiState = uiState,
+            connectedPubkey = connectedPubkey,
+            perSplitFiat = breakdown.perSplitFiat,
+            onToggleSoundbox = onToggleSoundbox,
+            onTestSoundbox = onTestSoundbox,
+            onSelectPosInputMode = onSelectPosInputMode,
+            onSelectTipPercent = onSelectTipPercent,
+            onSelectSplitCount = onSelectSplitCount,
+            onItemNoteChange = onItemNoteChange,
+            onSelectMerchantMode = onSelectMerchantMode,
+            onCustomMerchantChange = onCustomMerchantChange,
+            onOpenLedger = {
+                showToolsSheet = false
+                showReceiptsSheet = true
+            },
+            onOpenTreasurySweep = {
+                showToolsSheet = false
+                onOpenTreasurySweep()
+            },
+            onOpenMerchantSettings = {
+                showToolsSheet = false
+                onOpenMerchantSettings()
+            },
+            onDismiss = { showToolsSheet = false },
         )
     }
 
@@ -205,7 +245,7 @@ internal fun MerchantModeContent(
     val invoice = uiState.invoice
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
     ) {
         when {
             invoice == null -> {
@@ -213,19 +253,14 @@ internal fun MerchantModeContent(
                     uiState = uiState,
                     cluster = cluster,
                     connectedPubkey = connectedPubkey,
+                    breakdown = breakdown,
                     onOpenCurrencyPicker = { showCurrencyPicker = true },
+                    onOpenToolsSheet = { showToolsSheet = true },
                     onRefreshRates = onRefreshRates,
                     onKeypadPress = onKeypadPress,
                     onSelectPreset = onSelectPreset,
-                    onSelectMerchantMode = onSelectMerchantMode,
-                    onCustomMerchantChange = onCustomMerchantChange,
-                    onSelectTipPercent = onSelectTipPercent,
-                    onSelectSplitCount = onSelectSplitCount,
-                    onItemNoteChange = onItemNoteChange,
                     onCreateInvoice = onCreateInvoice,
                     onOpenMerchantSettings = onOpenMerchantSettings,
-                    onToggleSoundbox = onToggleSoundbox,
-                    onTestSoundbox = onTestSoundbox,
                     onSelectPosInputMode = onSelectPosInputMode,
                     onIncrementCartItem = onIncrementCartItem,
                     onDecrementCartItem = onDecrementCartItem,
@@ -240,8 +275,6 @@ internal fun MerchantModeContent(
                 MerchantActiveInvoiceView(
                     invoice = invoice,
                     uiState = uiState,
-                    onToggleSoundbox = onToggleSoundbox,
-                    onTestSoundbox = onTestSoundbox,
                     onToggleMerchantAutoWatch = onToggleMerchantAutoWatch,
                     onSimulateTapCheckout = onSimulateTapCheckout,
                     onExternalSigChange = onExternalSigChange,
@@ -258,14 +291,6 @@ internal fun MerchantModeContent(
                 )
             }
         }
-
-        DailyRegisterStrip(
-            todayCount = uiState.todayVerifiedCount,
-            todayUsdcTotal = uiState.todayVerifiedUsdcTotal,
-            historyCount = uiState.receiptHistory.size,
-            onOpenTreasurySweep = onOpenTreasurySweep,
-            onOpenLedger = { showReceiptsSheet = true },
-        )
     }
 }
 
@@ -275,19 +300,14 @@ private fun MerchantPosTerminal(
     uiState: TapSettleUiState,
     cluster: ClusterConfig,
     connectedPubkey: String?,
+    breakdown: TapSettleStateMachine.InvoiceAmountBreakdown,
     onOpenCurrencyPicker: () -> Unit,
+    onOpenToolsSheet: () -> Unit,
     onRefreshRates: () -> Unit,
     onKeypadPress: (String) -> Unit,
     onSelectPreset: (Long) -> Unit,
-    onSelectMerchantMode: (MerchantTargetMode) -> Unit,
-    onCustomMerchantChange: (String) -> Unit,
-    onSelectTipPercent: (Int) -> Unit,
-    onSelectSplitCount: (Int) -> Unit,
-    onItemNoteChange: (String) -> Unit,
     onCreateInvoice: () -> Unit,
     onOpenMerchantSettings: () -> Unit,
-    onToggleSoundbox: () -> Unit,
-    onTestSoundbox: () -> Unit,
     onSelectPosInputMode: (PosInputMode) -> Unit,
     onIncrementCartItem: (String) -> Unit,
     onDecrementCartItem: (String) -> Unit,
@@ -299,20 +319,12 @@ private fun MerchantPosTerminal(
 ) {
     val cs = MaterialTheme.colorScheme
     val sem = MaterialTheme.semantic
-    var activeTray by remember { mutableStateOf<PosModifierTray?>(null) }
+    val motion = MaterialTheme.motionScheme
 
     val registeredProfile = uiState.merchantProfile.takeIf { it.hasBusinessDetails }
     val activeTaxBps = registeredProfile?.taxRateBps ?: 0
     val taxLabel = registeredProfile?.taxLabel?.trim()?.ifBlank { "VAT" } ?: "VAT"
     val rawAmount = uiState.amountInput.toDoubleOrNull() ?: 0.0
-    val breakdown = remember(rawAmount, activeTaxBps, uiState.tipPercent, uiState.splitCount) {
-        TapSettleStateMachine.computeInvoiceBreakdown(
-            baseFiatAmount = rawAmount,
-            taxRateBps = activeTaxBps,
-            tipPercent = uiState.tipPercent,
-            splitCount = uiState.splitCount,
-        )
-    }
 
     val usdcRate = uiState.rates?.usdcRates?.get(uiState.currency)
     val indicativeUsdcDisplay = remember(breakdown.perSplitFiat, usdcRate) {
@@ -340,14 +352,16 @@ private fun MerchantPosTerminal(
         } ?: "Set Address"
     }
 
+    val toolsHaveActiveState = hasNonDefaultPosTools(uiState)
+
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
     ) {
-        // Store identity header bar + Soundbox audio toggle pill
+        // Slim top Store Identity header + single 48dp Tools overflow button
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MerchantProfileBannerRow(
@@ -356,20 +370,18 @@ private fun MerchantPosTerminal(
                 onOpenMerchantSettings = onOpenMerchantSettings,
                 modifier = Modifier.weight(1f),
             )
-            SoundboxPillButton(
-                enabled = uiState.soundboxEnabled,
-                onToggle = onToggleSoundbox,
-                onTest = onTestSoundbox,
+            PosToolsOverflowButton(
+                showIndicatorDot = toolsHaveActiveState,
+                onClick = onOpenToolsSheet,
             )
         }
 
-        // Hero Amount Display Stage
+        // Spacious Hero Amount Display Stage (M3 Expressive rounded tonal canvas)
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(32.dp),
             color = cs.surfaceContainerLow,
-            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
-            shadowElevation = 2.dp,
+            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
         ) {
             Box(
                 modifier = Modifier
@@ -377,20 +389,20 @@ private fun MerchantPosTerminal(
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                cs.primary.copy(alpha = 0.12f),
+                                cs.primary.copy(alpha = 0.14f),
                                 cs.tertiary.copy(alpha = 0.05f),
                                 Color.Transparent,
                             ),
                         ),
                     )
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                    .padding(horizontal = SolVeltSpacing.xl, vertical = SolVeltSpacing.xxl),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
                 ) {
-                    // Top bar inside stage: Currency selector & Cluster indicator
+                    // Currency selector pill & cluster pill
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -400,11 +412,11 @@ private fun MerchantPosTerminal(
                             onClick = onOpenCurrencyPicker,
                             shape = RoundedCornerShape(999.dp),
                             color = cs.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.7f)),
-                            modifier = Modifier.heightIn(min = 40.dp),
+                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.38f)),
+                            modifier = Modifier.heightIn(min = 42.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -449,25 +461,26 @@ private fun MerchantPosTerminal(
                     // Giant Tabular Fiat Display
                     Text(
                         text = heroDisplayText,
-                        style = MaterialTheme.typography.displayMedium.copy(
+                        style = MaterialTheme.typography.displayLarge.copy(
                             fontSize = adaptiveHeroFontSize(heroDisplayText),
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum",
                         ),
-                        color = if (rawAmount > 0.0) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.55f),
+                        color = if (rawAmount > 0.0) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.5f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = SolVeltSpacing.xs),
                     )
 
                     // Live CoinGecko USDC readout pill
                     Surface(
                         onClick = onRefreshRates,
                         shape = RoundedCornerShape(999.dp),
-                        color = cs.primaryContainer.copy(alpha = 0.65f),
+                        color = cs.primaryContainer.copy(alpha = 0.72f),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -492,7 +505,7 @@ private fun MerchantPosTerminal(
                         }
                     }
 
-                    // Breakdown chips if tax / tip / split / note active
+                    // Active modifier chips shown ONLY when non-default
                     val activeBadges = buildList {
                         if (activeTaxBps > 0 && rawAmount > 0.0) {
                             add("$taxLabel +${registeredProfile?.taxPercentDisplay}")
@@ -500,20 +513,22 @@ private fun MerchantPosTerminal(
                         if (uiState.tipPercent > 0) add("Tip +${uiState.tipPercent}%")
                         if (uiState.splitCount > 1) {
                             val shareText = TapSettleStateMachine.formatFiatAmount(uiState.currency, breakdown.perSplitFiat)
-                            add("÷${uiState.splitCount} split · $shareText each")
+                            add("÷${uiState.splitCount} · $shareText ea")
                         }
                         if (uiState.itemNote.isNotBlank()) add("\"${uiState.itemNote.trim()}\"")
+                        if (!uiState.soundboxEnabled) add("Soundbox muted")
                     }
                     if (activeBadges.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(activeBadges) { badge ->
                                 Surface(
+                                    onClick = onOpenToolsSheet,
                                     shape = RoundedCornerShape(999.dp),
                                     color = cs.surfaceContainerHighest,
                                 ) {
                                     Text(
                                         text = badge,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Medium,
                                         color = cs.onSurfaceVariant,
@@ -524,7 +539,7 @@ private fun MerchantPosTerminal(
                         }
                     }
 
-                    // CoinGecko attribution directly below FX conversion readout
+                    // Required visible, hyperlinked CoinGecko attribution directly below FX readout
                     CoinGeckoAttributionChip(isOnchainDex = false)
                 }
             }
@@ -532,7 +547,7 @@ private fun MerchantPosTerminal(
 
         // Quick Fiat Amount Presets Strip
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm),
             contentPadding = PaddingValues(horizontal = 2.dp),
         ) {
             items(uiState.currency.presets) { preset ->
@@ -540,6 +555,7 @@ private fun MerchantPosTerminal(
                 FilterChip(
                     selected = isSelected,
                     onClick = { onSelectPreset(preset) },
+                    shape = RoundedCornerShape(999.dp),
                     label = {
                         Text(
                             text = "${uiState.currency.symbol}${NumberFormat.getNumberInstance(Locale.US).format(preset)}",
@@ -547,99 +563,17 @@ private fun MerchantPosTerminal(
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         )
                     },
-                    modifier = Modifier.heightIn(min = 40.dp),
+                    modifier = Modifier.heightIn(min = 42.dp),
                 )
             }
         }
 
-        // 4-Pill Compact Modifier Bar (Tip | Split | Note | To)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            PosModifierPill(
-                label = if (uiState.tipPercent > 0) "Tip ${uiState.tipPercent}%" else "Tip",
-                active = activeTray == PosModifierTray.TIP || uiState.tipPercent > 0,
-                expanded = activeTray == PosModifierTray.TIP,
-                onClick = { activeTray = if (activeTray == PosModifierTray.TIP) null else PosModifierTray.TIP },
-                modifier = Modifier.weight(1f),
-            )
-            PosModifierPill(
-                label = if (uiState.splitCount > 1) "Split ÷${uiState.splitCount}" else "Split",
-                active = activeTray == PosModifierTray.SPLIT || uiState.splitCount > 1,
-                expanded = activeTray == PosModifierTray.SPLIT,
-                onClick = { activeTray = if (activeTray == PosModifierTray.SPLIT) null else PosModifierTray.SPLIT },
-                modifier = Modifier.weight(1f),
-            )
-            PosModifierPill(
-                label = if (uiState.itemNote.isNotBlank()) "Note ✓" else "Note",
-                active = activeTray == PosModifierTray.NOTE || uiState.itemNote.isNotBlank(),
-                expanded = activeTray == PosModifierTray.NOTE,
-                onClick = { activeTray = if (activeTray == PosModifierTray.NOTE) null else PosModifierTray.NOTE },
-                modifier = Modifier.weight(1f),
-            )
-            PosModifierPill(
-                label = "To",
-                active = activeTray == PosModifierTray.RECIPIENT,
-                expanded = activeTray == PosModifierTray.RECIPIENT,
-                onClick = { activeTray = if (activeTray == PosModifierTray.RECIPIENT) null else PosModifierTray.RECIPIENT },
-                modifier = Modifier.weight(0.9f),
-            )
-        }
-
-        // Single Smooth Expandable Modifier Tray
-        AnimatedVisibility(
-            visible = activeTray != null,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = cs.surfaceContainer,
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
-            ) {
-                Box(modifier = Modifier.padding(14.dp)) {
-                    when (activeTray) {
-                        PosModifierTray.TIP -> TipModifierTray(
-                            tipPercent = uiState.tipPercent,
-                            onSelectTipPercent = onSelectTipPercent,
-                        )
-                        PosModifierTray.SPLIT -> SplitModifierTray(
-                            splitCount = uiState.splitCount,
-                            currency = uiState.currency,
-                            perSplitFiat = breakdown.perSplitFiat,
-                            onSelectSplitCount = onSelectSplitCount,
-                        )
-                        PosModifierTray.NOTE -> NoteModifierTray(
-                            itemNote = uiState.itemNote,
-                            onItemNoteChange = onItemNoteChange,
-                        )
-                        PosModifierTray.RECIPIENT -> RecipientModifierTray(
-                            merchantMode = uiState.merchantMode,
-                            customMerchantInput = uiState.customMerchantInput,
-                            connectedPubkey = connectedPubkey,
-                            businessWallet = uiState.merchantProfile.receivingWallet.trim(),
-                            onSelectMerchantMode = onSelectMerchantMode,
-                            onCustomMerchantChange = onCustomMerchantChange,
-                        )
-                        null -> Unit
-                    }
-                }
-            }
-        }
-
-        // Keypad | Menu Mode Switcher
-        PosInputModeToggle(
-            activeMode = uiState.posInputMode,
-            enabled = !uiState.isBusy,
-            onSelectMode = onSelectPosInputMode,
-        )
-
-        // Sculpted 56dp POS Keypad OR Square-Style 2-Column Quick-Tap Menu Catalog
+        // Clean Tonal 48dp+ M3 Expressive Keypad OR Quick-Tap Menu Grid (toggled via Tools sheet)
         AnimatedContent(
             targetState = uiState.posInputMode,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = {
+                fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
+            },
             label = "posInputModeSwitch",
         ) { inputMode ->
             when (inputMode) {
@@ -650,19 +584,39 @@ private fun MerchantPosTerminal(
                     )
                 }
                 PosInputMode.CATALOG -> {
-                    PosMenuCatalogGrid(
-                        items = uiState.catalogItems,
-                        quantities = uiState.cartQuantities,
-                        currency = uiState.currency,
-                        enabled = !uiState.isBusy,
-                        onIncrement = onIncrementCartItem,
-                        onDecrement = onDecrementCartItem,
-                        onClearCart = onClearCart,
-                        onAddItem = onAddCatalogItem,
-                        onUpdateItem = onUpdateCatalogItem,
-                        onDeleteItem = onDeleteCatalogItem,
-                        onResetDefaults = onResetCatalogDefaults,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Quick-Tap Menu",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onSurface,
+                            )
+                            TextButton(
+                                onClick = { onSelectPosInputMode(PosInputMode.KEYPAD) },
+                                modifier = Modifier.heightIn(min = 40.dp),
+                            ) {
+                                Text("Switch to Keypad")
+                            }
+                        }
+                        PosMenuCatalogGrid(
+                            items = uiState.catalogItems,
+                            quantities = uiState.cartQuantities,
+                            currency = uiState.currency,
+                            enabled = !uiState.isBusy,
+                            onIncrement = onIncrementCartItem,
+                            onDecrement = onDecrementCartItem,
+                            onClearCart = onClearCart,
+                            onAddItem = onAddCatalogItem,
+                            onUpdateItem = onUpdateCatalogItem,
+                            onDeleteItem = onDeleteCatalogItem,
+                            onResetDefaults = onResetCatalogDefaults,
+                        )
+                    }
                 }
             }
         }
@@ -703,57 +657,334 @@ private fun MerchantPosTerminal(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SoundboxPillButton(
-    enabled: Boolean,
-    onToggle: () -> Unit,
-    onTest: () -> Unit,
+private fun PosToolsOverflowButton(
+    showIndicatorDot: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics {
+                contentDescription = if (showIndicatorDot) "POS Tools, active modifiers applied" else "POS Tools"
+            },
+        shape = RoundedCornerShape(18.dp),
+        color = cs.surfaceContainerHigh,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.4f)),
+    ) {
+        Box {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MoreDotsGlyph(tint = cs.onSurface, modifier = Modifier.size(16.dp))
+                Text(
+                    text = "Tools",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                )
+            }
+            if (showIndicatorDot) {
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 7.dp)
+                        .size(8.dp),
+                ) {
+                    drawCircle(color = cs.primary)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PosToolsMenuSheet(
+    uiState: TapSettleUiState,
+    connectedPubkey: String?,
+    perSplitFiat: Double,
+    onToggleSoundbox: () -> Unit,
+    onTestSoundbox: () -> Unit,
+    onSelectPosInputMode: (PosInputMode) -> Unit,
+    onSelectTipPercent: (Int) -> Unit,
+    onSelectSplitCount: (Int) -> Unit,
+    onItemNoteChange: (String) -> Unit,
+    onSelectMerchantMode: (MerchantTargetMode) -> Unit,
+    onCustomMerchantChange: (String) -> Unit,
+    onOpenLedger: () -> Unit,
+    onOpenTreasurySweep: () -> Unit,
+    onOpenMerchantSettings: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val sem = MaterialTheme.semantic
-    val haptic = LocalHapticFeedback.current
-    val bg = if (enabled) sem.successContainer else cs.surfaceContainerHigh
-    val fg = if (enabled) sem.onSuccessContainer else cs.onSurfaceVariant
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
 
-    Surface(
-        modifier = Modifier
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .combinedClickable(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggle()
-                },
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onTest()
-                },
-            ),
-        shape = RoundedCornerShape(18.dp),
-        color = bg,
-        border = BorderStroke(1.dp, if (enabled) sem.success.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.6f)),
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = SolVeltSpacing.xl)
+                .padding(bottom = SolVeltSpacing.xxl),
+            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
         ) {
-            SpeakerGlyph(muted = !enabled, tint = fg, modifier = Modifier.size(16.dp))
-            Column {
-                Text(
-                    text = if (enabled) "Soundbox ON" else "Muted",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = fg,
-                    maxLines = 1,
-                )
-                Text(
-                    text = "Hold: Test",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = fg.copy(alpha = 0.72f),
-                    maxLines = 1,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "POS Tools & Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Modifiers, soundbox, ledger & shift treasury",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Done")
+                }
+            }
+
+            // 1. Counter Soundbox toggle + Test Chime
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainerLow,
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(SolVeltSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(40.dp),
+                                shape = CircleShape,
+                                color = if (uiState.soundboxEnabled) sem.successContainer else cs.surfaceContainerHigh,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    SpeakerGlyph(
+                                        muted = !uiState.soundboxEnabled,
+                                        tint = if (uiState.soundboxEnabled) sem.onSuccessContainer else cs.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "Counter Soundbox",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (uiState.soundboxEnabled) "Announces confirmed receipts" else "Audio alerts muted",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = uiState.soundboxEnabled,
+                            onCheckedChange = { onToggleSoundbox() },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onTestSoundbox,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        SpeakerGlyph(muted = false, tint = cs.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Test Chime", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // 2. Input Mode Switcher
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainerLow,
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(SolVeltSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm),
+                ) {
+                    Text(
+                        text = "Input Mode",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    PosInputModeToggle(
+                        activeMode = uiState.posInputMode,
+                        enabled = !uiState.isBusy,
+                        onSelectMode = { mode ->
+                            onSelectPosInputMode(mode)
+                            onDismiss()
+                        },
+                    )
+                }
+            }
+
+            // 3. Order Modifiers (Tip, Split, Item Note, Settlement Recipient)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainerLow,
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(SolVeltSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
+                ) {
+                    TipModifierTray(
+                        tipPercent = uiState.tipPercent,
+                        onSelectTipPercent = onSelectTipPercent,
+                    )
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                    SplitModifierTray(
+                        splitCount = uiState.splitCount,
+                        currency = uiState.currency,
+                        perSplitFiat = perSplitFiat,
+                        onSelectSplitCount = onSelectSplitCount,
+                    )
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                    NoteModifierTray(
+                        itemNote = uiState.itemNote,
+                        onItemNoteChange = onItemNoteChange,
+                    )
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                    RecipientModifierTray(
+                        merchantMode = uiState.merchantMode,
+                        customMerchantInput = uiState.customMerchantInput,
+                        connectedPubkey = connectedPubkey,
+                        businessWallet = uiState.merchantProfile.receivingWallet.trim(),
+                        onSelectMerchantMode = onSelectMerchantMode,
+                        onCustomMerchantChange = onCustomMerchantChange,
+                    )
+                }
+            }
+
+            // 4. Today's Shift Summary + Ledger + Treasury Sweep + Profile Settings
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainerLow,
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(SolVeltSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(40.dp),
+                            shape = CircleShape,
+                            color = sem.successContainer,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                HistoryLedgerGlyph(tint = sem.onSuccessContainer, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Today's Shift Summary",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "${uiState.todayVerifiedCount} settled • $${String.format(Locale.US, "%.2f", uiState.todayVerifiedUsdcTotal)} USDC",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenLedger,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp),
+                    ) {
+                        CsvExportGlyph(tint = cs.primary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Verified Receipts Ledger (CSV) · ${uiState.receiptHistory.size}",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Button(
+                        onClick = onOpenTreasurySweep,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp),
+                    ) {
+                        VaultSweepGlyph(tint = cs.onPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Shift-Close Treasury RWA Sweep",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenMerchantSettings,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp),
+                    ) {
+                        SlidersGlyph(tint = cs.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Merchant Profile Settings", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }
@@ -1111,13 +1342,13 @@ private fun MerchantProfileBannerRow(
         modifier = modifier,
         shape = RoundedCornerShape(18.dp),
         color = cs.surfaceContainerLow,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1125,21 +1356,21 @@ private fun MerchantProfileBannerRow(
                 MerchantLogoAvatar(
                     logoBase64 = profile.logoBase64,
                     businessName = profile.businessName,
-                    size = 34.dp,
+                    size = 32.dp,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = profile.businessName,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = buildList {
-                            add(profile.businessCategory.ifBlank { "Merchant" })
+                            add(if (profile.merchantTier == MerchantTier.PERSONAL) "Personal" else "Commercial")
                             if (profile.taxRateBps > 0) add("${profile.taxLabel} ${profile.taxPercentDisplay}")
-                            add("To: $recipientSummary")
+                            add(recipientSummary)
                         }.joinToString(" • "),
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant,
@@ -1147,78 +1378,33 @@ private fun MerchantProfileBannerRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = "Profile",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.primary,
-                    fontWeight = FontWeight.SemiBold,
-                )
             } else {
-                StorefrontGlyph(tint = cs.primary, modifier = Modifier.size(18.dp))
+                Surface(
+                    modifier = Modifier.size(32.dp),
+                    shape = CircleShape,
+                    color = cs.primaryContainer,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        StorefrontGlyph(tint = cs.onPrimaryContainer, modifier = Modifier.size(16.dp))
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "SolVelt Terminal · To $recipientSummary",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Collect POS",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "Tap to brand receipts with business logo & tax",
+                        text = recipientSummary,
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = "Set Up",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.primary,
-                    fontWeight = FontWeight.Bold,
-                )
             }
-        }
-    }
-}
-
-@Composable
-private fun PosModifierPill(
-    label: String,
-    active: Boolean,
-    expanded: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val cs = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 42.dp),
-        shape = RoundedCornerShape(999.dp),
-        color = when {
-            expanded -> cs.primaryContainer
-            active -> cs.secondaryContainer
-            else -> cs.surfaceContainerLow
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                expanded -> cs.primary
-                active -> cs.primary.copy(alpha = 0.4f)
-                else -> cs.outlineVariant.copy(alpha = 0.65f)
-            },
-        ),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (active || expanded) FontWeight.Bold else FontWeight.Medium,
-                color = if (expanded) cs.onPrimaryContainer else cs.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -1235,11 +1421,12 @@ private fun TipModifierTray(
             fontWeight = FontWeight.Bold,
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf(0, 5, 10, 15, 20)) { pct ->
+            items(listOf(0, 5, 10, 15)) { pct ->
                 FilterChip(
                     selected = tipPercent == pct,
                     onClick = { onSelectTipPercent(pct) },
-                    label = { Text(if (pct == 0) "No Tip" else "+$pct%") },
+                    shape = RoundedCornerShape(999.dp),
+                    label = { Text(if (pct == 0) "0%" else "+$pct%") },
                     modifier = Modifier.heightIn(min = 42.dp),
                 )
             }
@@ -1276,11 +1463,12 @@ private fun SplitModifierTray(
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf(1, 2, 3, 4, 6, 8)) { split ->
+            items(listOf(1, 2, 3, 4)) { split ->
                 FilterChip(
                     selected = splitCount == split,
                     onClick = { onSelectSplitCount(split) },
-                    label = { Text(if (split == 1) "Full (1x)" else "$split Ways") },
+                    shape = RoundedCornerShape(999.dp),
+                    label = { Text(if (split == 1) "1×" else "÷$split") },
                     modifier = Modifier.heightIn(min = 42.dp),
                 )
             }
@@ -1421,8 +1609,6 @@ private fun RecipientModifierTray(
 private fun MerchantActiveInvoiceView(
     invoice: TapSettleInvoice,
     uiState: TapSettleUiState,
-    onToggleSoundbox: () -> Unit,
-    onTestSoundbox: () -> Unit,
     onToggleMerchantAutoWatch: () -> Unit,
     onSimulateTapCheckout: () -> Unit,
     onExternalSigChange: (String) -> Unit,
@@ -1442,10 +1628,7 @@ private fun MerchantActiveInvoiceView(
             autoWatchActive = uiState.merchantAutoWatchActive,
             autoWatchStatus = uiState.merchantAutoWatchStatus,
             canResumeAutoWatch = canResumeAutoWatch,
-            soundboxEnabled = uiState.soundboxEnabled,
             onToggleAutoWatch = onToggleMerchantAutoWatch,
-            onToggleSoundbox = onToggleSoundbox,
-            onTestSoundbox = onTestSoundbox,
             onDismiss = { showCustomerPresent = false },
         )
     }
@@ -1459,10 +1642,9 @@ private fun MerchantActiveInvoiceView(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(32.dp),
             color = cs.surfaceContainerLow,
-            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
-            shadowElevation = 2.dp,
+            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
         ) {
             Column(
                 modifier = Modifier
@@ -1863,10 +2045,7 @@ private fun CustomerPresentDialog(
     autoWatchActive: Boolean,
     autoWatchStatus: String?,
     canResumeAutoWatch: Boolean,
-    soundboxEnabled: Boolean,
     onToggleAutoWatch: () -> Unit,
-    onToggleSoundbox: () -> Unit,
-    onTestSoundbox: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1957,24 +2136,13 @@ private fun CustomerPresentDialog(
                     onToggle = onToggleAutoWatch,
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
                 ) {
-                    SoundboxPillButton(
-                        enabled = soundboxEnabled,
-                        onToggle = onToggleSoundbox,
-                        onTest = onTestSoundbox,
-                    )
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp),
-                    ) {
-                        Text("Back to Register")
-                    }
+                    Text("Back to Register")
                 }
             }
         }
@@ -1982,116 +2150,8 @@ private fun CustomerPresentDialog(
 }
 
 // ---------------------------------------------------------------------------
-// Daily Register Strip + Verified Receipt History Bottom Sheet
+// Verified Receipt History Bottom Sheet
 // ---------------------------------------------------------------------------
-
-@Composable
-private fun DailyRegisterStrip(
-    todayCount: Int,
-    todayUsdcTotal: Double,
-    historyCount: Int,
-    onOpenTreasurySweep: () -> Unit,
-    onOpenLedger: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    val sem = MaterialTheme.semantic
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = cs.surfaceContainerLow,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    modifier = Modifier.size(38.dp),
-                    shape = CircleShape,
-                    color = sem.successContainer,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        HistoryLedgerGlyph(tint = sem.onSuccessContainer, modifier = Modifier.size(18.dp))
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Today's Verified Register",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "$todayCount settled • $${String.format(Locale.US, "%.2f", todayUsdcTotal)} USDC",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    onClick = onOpenTreasurySweep,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    color = cs.primaryContainer,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        VaultSweepGlyph(tint = cs.onPrimaryContainer, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Sweep Shift",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = cs.onPrimaryContainer,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = onOpenLedger,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    color = cs.surfaceContainerHigh,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        HistoryLedgerGlyph(tint = cs.primary, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Ledger ($historyCount)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.primary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 private enum class LedgerClusterFilter(val label: String) {
     ALL("All"),

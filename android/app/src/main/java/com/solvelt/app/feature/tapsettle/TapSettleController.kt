@@ -67,14 +67,25 @@ class TapSettleController(
         PREFS_NAME,
         android.content.Context.MODE_PRIVATE,
     )
-    private val initialMerchant = accountState?.value?.activeMerchant
+    private val initialAccount = accountState?.value
+    private val initialMerchant = initialAccount?.activeMerchant
         ?: com.solvelt.app.feature.account.MerchantProfile()
+    private val initialIsMerchant = initialAccount?.isMerchantAccount ?: false
+    private val initialHideBalances = if (prefs?.contains(KEY_HIDE_BUYER_BALANCES) == true) {
+        prefs.getBoolean(KEY_HIDE_BUYER_BALANCES, false)
+    } else {
+        initialAccount?.preferences?.hideBalancesByDefault ?: false
+    }
     private val initialReceiptSummary = receiptStore?.todayVerifiedSummary()
     private val _state = MutableStateFlow(
         TapSettleUiState(
+            activeMode = defaultTapSettleMode(initialIsMerchant),
             nfcAvailable = nfcAvailable,
             merchantProfile = initialMerchant,
             soundboxEnabled = prefs?.getBoolean(KEY_SOUNDBOX_ENABLED, true) ?: true,
+            hideBuyerBalances = initialHideBalances,
+            isMerchantAccount = initialIsMerchant,
+            savedWalletsForCluster = initialAccount?.walletsForCluster(wallet.cluster.value).orEmpty(),
             catalogItems = catalogStore?.items(FiatCurrency.NGN, initialMerchant.businessCategory).orEmpty(),
             receiptHistory = receiptStore?.records?.value.orEmpty(),
             todayVerifiedCount = initialReceiptSummary?.count ?: 0,
@@ -89,14 +100,41 @@ class TapSettleController(
     private var tokensJob: Job? = null
     private var sweepJob: Job? = null
     private var lastSyncedAuthToken: String? = null
+    private var userManuallySelectedMode: Boolean = false
+    private var lastAccountUserId: String? = initialAccount?.activeUser?.id
+    private var lastAccountRole: com.solvelt.app.feature.account.AccountRole? = initialAccount?.activeUser?.accountRole
+    private var lastIsMerchantAccount: Boolean? = initialAccount?.isMerchantAccount
+    private var lastSyncedHidePref: Boolean? = initialAccount?.preferences?.hideBalancesByDefault
 
     init {
         scope.launch { refreshRatesInternal() }
 
-        // Keep registered merchant profile, default currency, receiving wallet, and default catalog synced.
+        // Keep registered merchant profile, default currency, role-based default view,
+        // saved wallets, balance privacy preference, receiving wallet, and catalog synced.
         accountState?.onEach { acct ->
             val merchant = acct.activeMerchant
             val prevMerchant = _state.value.merchantProfile
+            val curUserId = acct.activeUser.id
+            val curRole = acct.activeUser.accountRole
+            val curIsMerchant = acct.isMerchantAccount
+            val userChanged = lastAccountUserId != null && lastAccountUserId != curUserId
+            val roleOrMerchantChanged = lastIsMerchantAccount != curIsMerchant || lastAccountRole != curRole
+            val hidePrefChanged = lastSyncedHidePref != null && lastSyncedHidePref != acct.preferences.hideBalancesByDefault
+
+            if (userChanged) {
+                userManuallySelectedMode = false
+            }
+
+            val prevHidePref = lastSyncedHidePref
+            lastAccountUserId = curUserId
+            lastAccountRole = curRole
+            lastIsMerchantAccount = curIsMerchant
+            lastSyncedHidePref = acct.preferences.hideBalancesByDefault
+
+            val shouldSwitchModeOnAccountChange = (userChanged || roleOrMerchantChanged) &&
+                (!userManuallySelectedMode || userChanged)
+
+            var switchedToBuyer = false
             _state.update { cur ->
                 val shouldSyncCurrency = cur.invoice == null &&
                     merchant.hasBusinessDetails &&
@@ -111,6 +149,26 @@ class TapSettleController(
                     cur.amountInput
                 }
 
+                val nextMode = if (cur.invoice == null && shouldSwitchModeOnAccountChange) {
+                    defaultTapSettleMode(curIsMerchant)
+                } else {
+                    cur.activeMode
+                }
+                if (nextMode == TapSettleMode.BUYER && cur.activeMode != TapSettleMode.BUYER) {
+                    switchedToBuyer = true
+                }
+
+                val nextHideBalances = when {
+                    hidePrefChanged -> acct.preferences.hideBalancesByDefault
+                    userChanged -> acct.preferences.hideBalancesByDefault
+                    prevHidePref == null && prefs?.contains(KEY_HIDE_BUYER_BALANCES) != true ->
+                        acct.preferences.hideBalancesByDefault
+                    else -> cur.hideBuyerBalances
+                }
+                if (nextHideBalances != cur.hideBuyerBalances) {
+                    prefs?.edit()?.putBoolean(KEY_HIDE_BUYER_BALANCES, nextHideBalances)?.apply()
+                }
+
                 val validBusinessWallet = merchant.receivingWallet.isNotBlank() &&
                     TapSettleUri.isValidMerchantInput(merchant.receivingWallet)
                 val nextMerchantMode = when {
@@ -122,12 +180,21 @@ class TapSettleController(
                 }
                 val refreshedCatalog = catalogStore?.items(nextCurrency, merchant.businessCategory) ?: cur.catalogItems
                 cur.copy(
+                    activeMode = nextMode,
+                    isMerchantAccount = curIsMerchant,
+                    hideBuyerBalances = nextHideBalances,
+                    savedWalletsForCluster = acct.walletsForCluster(wallet.cluster.value),
                     merchantProfile = merchant,
                     currency = nextCurrency,
                     amountInput = nextAmount,
                     merchantMode = nextMerchantMode,
+                    merchantAutoWatchActive = if (switchedToBuyer) false else cur.merchantAutoWatchActive,
+                    merchantAutoWatchStatus = if (switchedToBuyer) null else cur.merchantAutoWatchStatus,
                     catalogItems = refreshedCatalog,
                 )
+            }
+            if (switchedToBuyer) {
+                merchantWatchJob?.cancel()
             }
 
             val token = acct.authToken?.takeIf { it.isNotBlank() }
@@ -149,6 +216,7 @@ class TapSettleController(
                 activeJob?.cancel()
                 merchantWatchJob?.cancel()
                 NdefInvoiceStore.clear()
+                val updatedWallets = accountState?.value?.walletsForCluster(newCluster).orEmpty()
                 _state.update {
                     val preservePending = it.pendingClusterTarget == newCluster &&
                         !it.pendingClusterSwitchUri.isNullOrBlank()
@@ -156,6 +224,7 @@ class TapSettleController(
                         invoice = null,
                         buyerTokens = emptyList(),
                         buyerTokensError = null,
+                        savedWalletsForCluster = updatedWallets,
                         nfcBroadcastActive = false,
                         merchantAutoWatchActive = false,
                         merchantAutoWatchStatus = null,
@@ -208,6 +277,7 @@ class TapSettleController(
     }
 
     fun selectMode(mode: TapSettleMode, cluster: ClusterConfig, connectedPubkey: String?) {
+        userManuallySelectedMode = true
         if (mode == TapSettleMode.BUYER) {
             merchantWatchJob?.cancel()
         }
@@ -222,6 +292,12 @@ class TapSettleController(
         if (mode == TapSettleMode.BUYER && connectedPubkey != null) {
             loadBuyerLiquidTokens(cluster, connectedPubkey)
         }
+    }
+
+    fun toggleHideBuyerBalances() {
+        val next = !_state.value.hideBuyerBalances
+        prefs?.edit()?.putBoolean(KEY_HIDE_BUYER_BALANCES, next)?.apply()
+        _state.update { it.copy(hideBuyerBalances = next) }
     }
 
     fun refreshRates() {
@@ -2525,5 +2601,6 @@ class TapSettleController(
         const val MAX_MERCHANT_WATCH_ATTEMPTS = 60
         const val PREFS_NAME = "solvelt_tapsettle_prefs"
         const val KEY_SOUNDBOX_ENABLED = "soundbox_enabled"
+        const val KEY_HIDE_BUYER_BALANCES = "hide_buyer_balances"
     }
 }

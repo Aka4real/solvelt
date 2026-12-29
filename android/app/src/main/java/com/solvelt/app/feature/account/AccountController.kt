@@ -7,14 +7,20 @@ import androidx.lifecycle.lifecycleScope
 import com.solanamobile.seekerconnect.SeekerConnectException
 import com.solanamobile.seekerconnect.SeekerSignInPayload
 import kotlin.math.roundToInt
+import com.solvelt.app.core.cluster.ClusterConfig
+import com.solvelt.app.core.network.AccountPreferencesDto
+import com.solvelt.app.core.network.AddUserWalletRequestDto
 import com.solvelt.app.core.network.ChangePasswordRequestDto
 import com.solvelt.app.core.network.EmailSignInRequestDto
 import com.solvelt.app.core.network.EmailSignUpRequestDto
 import com.solvelt.app.core.network.FiatCurrency
+import com.solvelt.app.core.network.MerchantProfileDto
 import com.solvelt.app.core.network.SolVeltApiClient
 import com.solvelt.app.core.network.SolVeltApiException
 import com.solvelt.app.core.network.UpdateMerchantProfileRequestDto
 import com.solvelt.app.core.network.UpdateUserProfileRequestDto
+import com.solvelt.app.core.network.UserProfileDto
+import com.solvelt.app.core.network.UserWalletDto
 import com.solvelt.app.core.network.WalletVerifyRequestDto
 import com.solvelt.app.core.solana.SolanaPda
 import com.solvelt.app.core.wallet.SolVeltWalletManager
@@ -22,6 +28,7 @@ import com.solvelt.app.core.wallet.WalletBusyException
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.feature.tapsettle.TapSettleUri
 import java.util.Base64
+import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,7 +49,13 @@ class AccountController(
     private val _state = MutableStateFlow(AccountUiState())
     val state: StateFlow<AccountUiState> = _state.asStateFlow()
 
+    @Volatile
+    private var pendingWalletLabels: Map<ClusterConfig, String> = emptyMap()
+
     init {
+        wallet.onWalletAuthorized = { authorizedCluster, address ->
+            handleWalletAuthorized(authorizedCluster, address)
+        }
         restorePersistedSession()
     }
 
@@ -66,7 +79,10 @@ class AccountController(
                     userDraft = snapshot.user.toDraft(),
                     merchantDraft = snapshot.merchant.toDraft(),
                     onboardingStep = initialOnboardingStep(snapshot.user),
+                    wallets = snapshot.wallets,
+                    preferences = snapshot.preferences,
                 )
+                wallet.syncPersistedWallets(snapshot.wallets)
                 scope.launch { refreshProfileInternal(silent = true) }
             }
             AccountSessionStore.MODE_GUEST -> {
@@ -79,7 +95,10 @@ class AccountController(
                     selectedOnboardingRole = session.user.accountRole,
                     userDraft = session.user.toDraft(),
                     merchantDraft = session.merchant.toDraft(),
+                    wallets = snapshot.wallets,
+                    preferences = snapshot.preferences,
                 )
+                wallet.syncPersistedWallets(snapshot.wallets)
             }
         }
     }
@@ -109,22 +128,27 @@ class AccountController(
     }
 
     fun continueAsGuest() {
-        val existingGuest = _state.value.session as? AuthSessionState.Guest
+        val current = _state.value
+        val existingGuest = current.session as? AuthSessionState.Guest
         val guestUser = existingGuest?.user ?: UserProfile(
             id = "guest",
             authProvider = "guest",
-            accountRole = AccountRole.BOTH,
+            accountRole = AccountRole.PERSONAL,
             country = "Nigeria",
             preferredCurrency = FiatCurrency.NGN,
             onboardingCompleted = true,
         )
         val guestMerchant = existingGuest?.merchant ?: MerchantProfile()
-        store.saveGuest(guestUser, guestMerchant)
+        val guestWallets = current.wallets
+        val guestPrefs = current.preferences
+        store.saveGuest(guestUser, guestMerchant, guestWallets, guestPrefs)
+        wallet.syncPersistedWallets(guestWallets)
         _state.update {
             it.copy(
                 session = AuthSessionState.Guest(guestUser, guestMerchant),
                 authModalOpen = false,
                 onboardingOverrideOpen = false,
+                selectedOnboardingRole = guestUser.accountRole,
                 userDraft = guestUser.toDraft(),
                 merchantDraft = guestMerchant.toDraft(),
                 errorMessage = null,
@@ -200,6 +224,8 @@ class AccountController(
                     expiresAt = res.expiresAt,
                     userDto = res.user,
                     merchantDto = res.merchant,
+                    walletsDto = res.wallets,
+                    preferencesDto = res.preferences,
                     clearPasswords = true,
                 )
             } catch (e: CancellationException) {
@@ -237,6 +263,8 @@ class AccountController(
                     expiresAt = res.expiresAt,
                     userDto = res.user,
                     merchantDto = res.merchant,
+                    walletsDto = res.wallets,
+                    preferencesDto = res.preferences,
                     clearPasswords = true,
                 )
             } catch (e: CancellationException) {
@@ -323,6 +351,7 @@ class AccountController(
                         signedMessageBase64 = signedMessageBase64,
                         signatureBase64 = signatureBase64,
                         linkToCurrentSession = linkToCurrentSession,
+                        cluster = wallet.cluster.value.proxyCluster,
                     ),
                     bearerToken = bearerToken,
                 )
@@ -332,6 +361,8 @@ class AccountController(
                     expiresAt = res.expiresAt,
                     userDto = res.user,
                     merchantDto = res.merchant,
+                    walletsDto = res.wallets,
+                    preferencesDto = res.preferences,
                     clearPasswords = true,
                     statusNote = if (linkToCurrentSession) "Solana wallet linked to your account." else null,
                 )
@@ -393,6 +424,41 @@ class AccountController(
                 selectedOnboardingRole = activeUser.accountRole,
                 userDraft = activeUser.toDraft(),
                 merchantDraft = activeMerchant.toDraft(),
+                errorMessage = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun startMerchantCreation(tier: MerchantTier) {
+        val current = _state.value
+        val activeUser = current.activeUser
+        val activeMerchant = current.activeMerchant
+        val role = if (activeUser.accountRole == AccountRole.MERCHANT) {
+            AccountRole.MERCHANT
+        } else {
+            AccountRole.BOTH
+        }
+        val prefilledMerchantDraft = activeMerchant.toDraft().let { m ->
+            m.copy(
+                merchantTier = tier,
+                defaultCurrency = if (activeMerchant.isRegistered) m.defaultCurrency else activeUser.preferredCurrency,
+                businessEmail = m.businessEmail.ifBlank { activeUser.email.orEmpty() },
+                businessPhone = m.businessPhone.ifBlank { activeUser.phone },
+                receivingWallet = m.receivingWallet.ifBlank {
+                    (wallet.state.value as? WalletUiState.Connected)?.pubkey
+                        ?: activeUser.walletAddress.orEmpty()
+                },
+            )
+        }
+        _state.update {
+            it.copy(
+                authModalOpen = false,
+                onboardingOverrideOpen = true,
+                onboardingStep = OnboardingStep.MERCHANT_REGISTRATION,
+                selectedOnboardingRole = role,
+                userDraft = activeUser.toDraft().copy(accountRole = role),
+                merchantDraft = prefilledMerchantDraft,
                 errorMessage = null,
                 statusMessage = null,
             )
@@ -499,7 +565,7 @@ class AccountController(
                 accountRole = snap.selectedOnboardingRole,
                 onboardingCompleted = !needsMerchantStep,
             )
-            store.saveGuest(updatedUser, snap.activeMerchant)
+            store.saveGuest(updatedUser, snap.activeMerchant, snap.wallets, snap.preferences)
             _state.update {
                 it.copy(
                     session = AuthSessionState.Guest(updatedUser, snap.activeMerchant),
@@ -533,9 +599,12 @@ class AccountController(
                 )
                 val user = UserProfile.fromDto(res.user)
                 val merchant = MerchantProfile.fromDto(res.merchant)
+                val wallets = if (res.wallets.isNotEmpty()) res.wallets.map(SavedWallet::fromDto) else snap.wallets
+                val preferences = _state.value.preferences
                 val currentAuth = snap.session as? AuthSessionState.Authenticated
                 val expiresAt = currentAuth?.expiresAt.orEmpty()
-                store.saveAuthenticated(token, expiresAt, user, merchant)
+                store.saveAuthenticated(token, expiresAt, user, merchant, wallets, preferences)
+                if (res.wallets.isNotEmpty()) wallet.syncPersistedWallets(wallets)
 
                 val prefilledMerchantDraft = merchant.toDraft().let { m ->
                     m.copy(
@@ -553,6 +622,7 @@ class AccountController(
                         busyLabel = null,
                         userDraft = user.toDraft(),
                         merchantDraft = prefilledMerchantDraft,
+                        wallets = wallets,
                         onboardingStep = if (needsMerchantStep) OnboardingStep.MERCHANT_REGISTRATION else OnboardingStep.ROLE_SELECTION,
                         onboardingOverrideOpen = if (needsMerchantStep) it.onboardingOverrideOpen else false,
                         errorMessage = null,
@@ -585,8 +655,11 @@ class AccountController(
                 val res = api.completeOnboarding(token)
                 val user = UserProfile.fromDto(res.user)
                 val merchant = MerchantProfile.fromDto(res.merchant)
+                val wallets = if (res.wallets.isNotEmpty()) res.wallets.map(SavedWallet::fromDto) else snap.wallets
+                val preferences = _state.value.preferences
                 val expiresAt = (snap.session as? AuthSessionState.Authenticated)?.expiresAt.orEmpty()
-                store.saveAuthenticated(token, expiresAt, user, merchant)
+                store.saveAuthenticated(token, expiresAt, user, merchant, wallets, preferences)
+                if (res.wallets.isNotEmpty()) wallet.syncPersistedWallets(wallets)
                 _state.update {
                     it.copy(
                         session = AuthSessionState.Authenticated(token, expiresAt, user, merchant),
@@ -595,6 +668,7 @@ class AccountController(
                         busyLabel = null,
                         userDraft = user.toDraft(),
                         merchantDraft = merchant.toDraft(),
+                        wallets = wallets,
                     )
                 }
             } catch (e: CancellationException) {
@@ -632,7 +706,7 @@ class AccountController(
                 accountRole = draft.accountRole,
                 onboardingCompleted = true,
             )
-            store.saveGuest(updatedUser, snap.activeMerchant)
+            store.saveGuest(updatedUser, snap.activeMerchant, snap.wallets, snap.preferences)
             _state.update {
                 it.copy(
                     session = AuthSessionState.Guest(updatedUser, snap.activeMerchant),
@@ -661,8 +735,11 @@ class AccountController(
                 )
                 val user = UserProfile.fromDto(res.user)
                 val merchant = MerchantProfile.fromDto(res.merchant)
+                val wallets = if (res.wallets.isNotEmpty()) res.wallets.map(SavedWallet::fromDto) else snap.wallets
+                val preferences = _state.value.preferences
                 val expiresAt = (snap.session as? AuthSessionState.Authenticated)?.expiresAt.orEmpty()
-                store.saveAuthenticated(token, expiresAt, user, merchant)
+                store.saveAuthenticated(token, expiresAt, user, merchant, wallets, preferences)
+                if (res.wallets.isNotEmpty()) wallet.syncPersistedWallets(wallets)
                 _state.update {
                     it.copy(
                         session = AuthSessionState.Authenticated(token, expiresAt, user, merchant),
@@ -670,6 +747,7 @@ class AccountController(
                         busyLabel = null,
                         userDraft = user.toDraft(),
                         merchantDraft = merchant.toDraft(),
+                        wallets = wallets,
                         statusMessage = "Personal profile updated.",
                     )
                 }
@@ -745,12 +823,13 @@ class AccountController(
                 receiptFooter = draft.receiptFooter.trim().ifBlank { "Thank you for your business!" },
                 logoBase64 = draft.logoBase64,
                 isRegistered = true,
+                merchantTier = draft.merchantTier,
             )
             val updatedUser = snap.activeUser.copy(
                 accountRole = if (snap.activeUser.accountRole == AccountRole.PERSONAL) AccountRole.BOTH else snap.activeUser.accountRole,
                 onboardingCompleted = true,
             )
-            store.saveGuest(updatedUser, updatedMerchant)
+            store.saveGuest(updatedUser, updatedMerchant, snap.wallets, snap.preferences)
             _state.update {
                 it.copy(
                     session = AuthSessionState.Guest(updatedUser, updatedMerchant),
@@ -796,12 +875,16 @@ class AccountController(
                         logoBase64 = draft.logoBase64,
                         isRegistered = true,
                         completeOnboarding = if (isOnboarding) true else null,
+                        merchantTier = draft.merchantTier.wireValue,
                     ),
                 )
                 val user = UserProfile.fromDto(res.user)
                 val merchant = MerchantProfile.fromDto(res.merchant)
+                val wallets = if (res.wallets.isNotEmpty()) res.wallets.map(SavedWallet::fromDto) else snap.wallets
+                val preferences = _state.value.preferences
                 val expiresAt = (snap.session as? AuthSessionState.Authenticated)?.expiresAt.orEmpty()
-                store.saveAuthenticated(token, expiresAt, user, merchant)
+                store.saveAuthenticated(token, expiresAt, user, merchant, wallets, preferences)
+                if (res.wallets.isNotEmpty()) wallet.syncPersistedWallets(wallets)
                 _state.update {
                     it.copy(
                         session = AuthSessionState.Authenticated(token, expiresAt, user, merchant),
@@ -810,6 +893,7 @@ class AccountController(
                         busyLabel = null,
                         userDraft = user.toDraft(),
                         merchantDraft = merchant.toDraft(),
+                        wallets = wallets,
                         statusMessage = if (isOnboarding) {
                             "Merchant registration complete! Invoices & receipts now carry your branding."
                         } else {
@@ -825,6 +909,429 @@ class AccountController(
                         isBusy = false,
                         busyLabel = null,
                         errorMessage = e.message ?: "Failed to save business details",
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Multi-Wallet Management -----------------------------------------------------------
+
+    fun addManualWallet(
+        cluster: ClusterConfig,
+        address: String,
+        label: String,
+        setActive: Boolean = true,
+    ) {
+        val cleanAddress = address.trim()
+        if (!SolanaPda.isValidSolanaAddress(cleanAddress)) {
+            _state.update { it.copy(errorMessage = "Enter a valid Solana wallet address.") }
+            return
+        }
+        val cleanLabel = label.trim().take(48)
+        persistWalletInternal(cluster, cleanAddress, cleanLabel, setActive = setActive, showBusy = true)
+    }
+
+    fun connectAndAddWallet(
+        host: ComponentActivity,
+        cluster: ClusterConfig,
+        label: String = "",
+    ) {
+        val cleanLabel = label.trim().take(48)
+        host.lifecycleScope.launch {
+            if (cleanLabel.isNotEmpty()) {
+                pendingWalletLabels = pendingWalletLabels + (cluster to cleanLabel)
+            }
+            _state.update {
+                it.copy(
+                    isBusy = true,
+                    busyLabel = "Connecting wallet on ${cluster.label}…",
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
+            try {
+                val res = if (wallet.cluster.value != cluster) {
+                    wallet.switchClusterAndConnect(host, cluster)
+                } else {
+                    wallet.connect(host)
+                }
+                res.onSuccess {
+                    _state.update { it.copy(isBusy = false, busyLabel = null) }
+                }.onFailure { err ->
+                    val seekerErr = err as? SeekerConnectException
+                    if (err is WalletBusyException || seekerErr?.code == SeekerConnectException.Code.CANCELLED) {
+                        _state.update { it.copy(isBusy = false, busyLabel = null) }
+                    } else {
+                        val msg = (wallet.state.value as? WalletUiState.Error)?.message
+                            ?: err.message
+                            ?: "Wallet connection failed"
+                        _state.update { it.copy(isBusy = false, busyLabel = null, errorMessage = msg) }
+                    }
+                }
+            } finally {
+                pendingWalletLabels = pendingWalletLabels - cluster
+            }
+        }
+    }
+
+    fun selectSpendWallet(walletId: String) {
+        val snap = _state.value
+        val target = snap.wallets.firstOrNull { it.id == walletId } ?: return
+        val targetCluster = target.toClusterConfigOrNull() ?: return
+
+        val optimisticWallets = snap.wallets.map { w ->
+            if (w.toClusterConfigOrNull() == targetCluster) {
+                w.copy(isActive = w.id == walletId)
+            } else {
+                w
+            }
+        }
+        _state.update { it.copy(wallets = optimisticWallets, errorMessage = null) }
+        persistCurrentSnapshot(walletsOverride = optimisticWallets)
+        wallet.syncPersistedWallets(optimisticWallets)
+        wallet.selectPersistedWallet(targetCluster, target.address, target.label.takeIf { it.isNotBlank() })
+        if (wallet.cluster.value != targetCluster) {
+            scope.launch { wallet.selectCluster(targetCluster) }
+        }
+
+        val token = snap.authToken ?: return
+        scope.launch {
+            try {
+                val res = api.setActiveUserWallet(token, walletId)
+                val updatedWallets = res.wallets.map(SavedWallet::fromDto)
+                val updatedUser = res.user?.let(UserProfile::fromDto)
+                val updatedMerchant = res.merchant?.let(MerchantProfile::fromDto)
+                applyWalletsAndOptionalProfiles(token, updatedWallets, updatedUser, updatedMerchant)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(errorMessage = e.message ?: "Failed to switch active wallet")
+                }
+            }
+        }
+    }
+
+    fun removeSavedWallet(walletId: String) {
+        val snap = _state.value
+        val target = snap.wallets.firstOrNull { it.id == walletId } ?: return
+        val token = snap.authToken
+
+        if (token == null) {
+            val cluster = target.toClusterConfigOrNull()
+            val remaining = snap.wallets.filterNot { it.id == walletId }
+            val promoted = if (target.isActive && cluster != null) {
+                val firstForCluster = remaining.firstOrNull { it.toClusterConfigOrNull() == cluster }?.id
+                remaining.map { w ->
+                    if (w.id == firstForCluster) w.copy(isActive = true) else w
+                }
+            } else {
+                remaining
+            }
+            _state.update {
+                it.copy(
+                    wallets = promoted,
+                    statusMessage = "Wallet removed.",
+                    errorMessage = null,
+                )
+            }
+            persistCurrentSnapshot(walletsOverride = promoted)
+            wallet.syncPersistedWallets(promoted)
+            return
+        }
+
+        scope.launch {
+            _state.update { it.copy(isBusy = true, busyLabel = "Removing wallet…", errorMessage = null, statusMessage = null) }
+            try {
+                val res = api.deleteUserWallet(token, walletId)
+                val updatedWallets = res.wallets.map(SavedWallet::fromDto)
+                val updatedUser = res.user?.let(UserProfile::fromDto)
+                val updatedMerchant = res.merchant?.let(MerchantProfile::fromDto)
+                applyWalletsAndOptionalProfiles(
+                    token = token,
+                    wallets = updatedWallets,
+                    user = updatedUser,
+                    merchant = updatedMerchant,
+                    statusMessage = "Wallet removed.",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        errorMessage = e.message ?: "Failed to remove wallet",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleWalletAuthorized(authorizedCluster: ClusterConfig, address: String) {
+        val cleanAddress = address.trim()
+        if (cleanAddress.isEmpty()) return
+        val current = _state.value
+        if (current.session is AuthSessionState.Unauthenticated) return
+
+        val pendingLabel = pendingWalletLabels[authorizedCluster]
+        pendingWalletLabels = pendingWalletLabels - authorizedCluster
+        val existing = current.wallets.firstOrNull {
+            it.toClusterConfigOrNull() == authorizedCluster && it.address == cleanAddress
+        }
+        val effectiveLabel = pendingLabel?.takeIf { it.isNotBlank() } ?: existing?.label.orEmpty()
+        if (existing != null && existing.isActive && (pendingLabel.isNullOrBlank() || existing.label == pendingLabel)) {
+            return
+        }
+        persistWalletInternal(
+            cluster = authorizedCluster,
+            address = cleanAddress,
+            label = effectiveLabel,
+            setActive = true,
+            showBusy = false,
+        )
+    }
+
+    private fun persistWalletInternal(
+        cluster: ClusterConfig,
+        address: String,
+        label: String,
+        setActive: Boolean,
+        showBusy: Boolean,
+    ) {
+        val snap = _state.value
+        val token = snap.authToken
+        if (token == null) {
+            val updated = upsertWalletLocally(snap.wallets, cluster, address, label, setActive)
+            _state.update {
+                it.copy(
+                    wallets = updated,
+                    statusMessage = if (showBusy) "Wallet saved locally." else it.statusMessage,
+                    errorMessage = null,
+                )
+            }
+            persistCurrentSnapshot(walletsOverride = updated)
+            wallet.syncPersistedWallets(updated)
+            if (setActive) {
+                wallet.selectPersistedWallet(cluster, address, label.ifBlank { null })
+            }
+            return
+        }
+
+        scope.launch {
+            if (showBusy) {
+                _state.update { it.copy(isBusy = true, busyLabel = "Saving wallet…", errorMessage = null, statusMessage = null) }
+            }
+            try {
+                val res = api.addUserWallet(
+                    authToken = token,
+                    req = AddUserWalletRequestDto(
+                        cluster = cluster.proxyCluster,
+                        address = address,
+                        label = label,
+                        setActive = setActive,
+                    ),
+                )
+                val updatedWallets = res.wallets.map(SavedWallet::fromDto)
+                val updatedUser = res.user?.let(UserProfile::fromDto)
+                val updatedMerchant = res.merchant?.let(MerchantProfile::fromDto)
+                applyWalletsAndOptionalProfiles(
+                    token = token,
+                    wallets = updatedWallets,
+                    user = updatedUser,
+                    merchant = updatedMerchant,
+                    statusMessage = if (showBusy) "Wallet saved to your SolVelt account." else null,
+                )
+                if (setActive) {
+                    wallet.selectPersistedWallet(cluster, address, label.ifBlank { null })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep newly connected/entered wallet usable locally when offline or proxy hasn't migrated yet.
+                val fallbackWallets = upsertWalletLocally(_state.value.wallets, cluster, address, label, setActive)
+                persistCurrentSnapshot(walletsOverride = fallbackWallets)
+                wallet.syncPersistedWallets(fallbackWallets)
+                if (setActive) {
+                    wallet.selectPersistedWallet(cluster, address, label.ifBlank { null })
+                }
+                _state.update {
+                    it.copy(
+                        wallets = fallbackWallets,
+                        isBusy = false,
+                        busyLabel = null,
+                        errorMessage = if (showBusy) e.message ?: "Saved locally (cloud sync failed)" else it.errorMessage,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun upsertWalletLocally(
+        existing: List<SavedWallet>,
+        cluster: ClusterConfig,
+        address: String,
+        label: String,
+        setActive: Boolean,
+    ): List<SavedWallet> {
+        val found = existing.firstOrNull {
+            it.toClusterConfigOrNull() == cluster && it.address == address
+        }
+        val effectiveLabel = label.ifBlank { found?.label.orEmpty() }
+        val updatedItem = found?.copy(
+            label = effectiveLabel,
+            isActive = if (setActive) true else found.isActive,
+        ) ?: SavedWallet(
+            id = "local-${UUID.randomUUID()}",
+            cluster = cluster.proxyCluster,
+            address = address,
+            label = effectiveLabel,
+            isActive = setActive || existing.none { it.toClusterConfigOrNull() == cluster },
+        )
+        val withoutTarget = existing.filterNot {
+            it.toClusterConfigOrNull() == cluster && it.address == address
+        }.map { w ->
+            if (setActive && w.toClusterConfigOrNull() == cluster) w.copy(isActive = false) else w
+        }
+        return withoutTarget + updatedItem
+    }
+
+    private fun applyWalletsAndOptionalProfiles(
+        token: String,
+        wallets: List<SavedWallet>,
+        user: UserProfile?,
+        merchant: MerchantProfile?,
+        statusMessage: String? = null,
+    ) {
+        val current = _state.value
+        val currentAuth = current.session as? AuthSessionState.Authenticated
+        val nextUser = user ?: current.activeUser
+        val nextMerchant = merchant ?: current.activeMerchant
+        val expiresAt = currentAuth?.expiresAt.orEmpty()
+        val nextSession = AuthSessionState.Authenticated(token, expiresAt, nextUser, nextMerchant)
+        store.saveAuthenticated(token, expiresAt, nextUser, nextMerchant, wallets, current.preferences)
+        wallet.syncPersistedWallets(wallets)
+        _state.update {
+            it.copy(
+                session = nextSession,
+                wallets = wallets,
+                userDraft = if (user != null) user.toDraft() else it.userDraft,
+                merchantDraft = if (merchant != null) merchant.toDraft() else it.merchantDraft,
+                isBusy = false,
+                busyLabel = null,
+                errorMessage = null,
+                statusMessage = statusMessage ?: it.statusMessage,
+            )
+        }
+    }
+
+    // ---- Preferences & Active Sessions -----------------------------------------------------
+
+    fun updatePreferences(transform: (AccountPreferences) -> AccountPreferences) {
+        val snap = _state.value
+        val previous = snap.preferences
+        val next = transform(previous)
+        _state.update { it.copy(preferences = next, errorMessage = null) }
+        persistCurrentSnapshot(preferencesOverride = next)
+
+        val token = snap.authToken ?: return
+        scope.launch {
+            try {
+                val res = api.updateAccountPreferences(token, next.toDto())
+                val resolvedPrefs = AccountPreferences.fromDto(res.preferences)
+                val resolvedWallets = res.wallets?.map(SavedWallet::fromDto) ?: _state.value.wallets
+                val resolvedUser = res.user?.let(UserProfile::fromDto) ?: _state.value.activeUser
+                val resolvedMerchant = res.merchant?.let(MerchantProfile::fromDto) ?: _state.value.activeMerchant
+                val expiresAt = (_state.value.session as? AuthSessionState.Authenticated)?.expiresAt.orEmpty()
+                store.saveAuthenticated(token, expiresAt, resolvedUser, resolvedMerchant, resolvedWallets, resolvedPrefs)
+                if (res.wallets != null) {
+                    wallet.syncPersistedWallets(resolvedWallets)
+                }
+                _state.update {
+                    it.copy(
+                        session = AuthSessionState.Authenticated(token, expiresAt, resolvedUser, resolvedMerchant),
+                        preferences = resolvedPrefs,
+                        wallets = resolvedWallets,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        preferences = previous,
+                        errorMessage = e.message ?: "Failed to save preference",
+                    )
+                }
+                persistCurrentSnapshot(preferencesOverride = previous)
+            }
+        }
+    }
+
+    fun loadActiveSessions() {
+        val token = _state.value.authToken
+        if (token == null) {
+            _state.update { it.copy(activeSessions = emptyList(), sessionsLoading = false) }
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(sessionsLoading = true, errorMessage = null) }
+            try {
+                val res = api.fetchAccountSessions(token)
+                _state.update {
+                    it.copy(
+                        activeSessions = res.sessions.map(ActiveSessionInfo::fromDto),
+                        sessionsLoading = false,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        sessionsLoading = false,
+                        errorMessage = e.message ?: "Failed to load active sessions",
+                    )
+                }
+            }
+        }
+    }
+
+    fun revokeOtherSessions() {
+        val token = _state.value.authToken ?: return
+        scope.launch {
+            _state.update {
+                it.copy(
+                    isBusy = true,
+                    busyLabel = "Signing out other devices…",
+                    errorMessage = null,
+                    statusMessage = null,
+                )
+            }
+            try {
+                api.revokeOtherSessions(token)
+                val refreshed = runCatching {
+                    api.fetchAccountSessions(token).sessions.map(ActiveSessionInfo::fromDto)
+                }.getOrElse {
+                    _state.value.activeSessions.filter { s -> s.isCurrent }
+                }
+                _state.update {
+                    it.copy(
+                        activeSessions = refreshed,
+                        isBusy = false,
+                        busyLabel = null,
+                        statusMessage = "Signed out all other devices.",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        busyLabel = null,
+                        errorMessage = e.message ?: "Failed to revoke other sessions",
                     )
                 }
             }
@@ -866,7 +1373,7 @@ class AccountController(
                 val auth = snap.session as? AuthSessionState.Authenticated
                 val merchant = auth?.merchant ?: snap.activeMerchant
                 val expiresAt = auth?.expiresAt.orEmpty()
-                store.saveAuthenticated(token, expiresAt, user, merchant)
+                store.saveAuthenticated(token, expiresAt, user, merchant, snap.wallets, snap.preferences)
                 _state.update {
                     it.copy(
                         session = AuthSessionState.Authenticated(token, expiresAt, user, merchant),
@@ -900,7 +1407,10 @@ class AccountController(
             val res = api.fetchMyProfile(current.token)
             val user = UserProfile.fromDto(res.user)
             val merchant = MerchantProfile.fromDto(res.merchant)
-            store.saveAuthenticated(current.token, current.expiresAt, user, merchant)
+            val wallets = res.wallets.map(SavedWallet::fromDto)
+            val preferences = AccountPreferences.fromDto(res.preferences)
+            store.saveAuthenticated(current.token, current.expiresAt, user, merchant, wallets, preferences)
+            wallet.syncPersistedWallets(wallets)
             _state.update {
                 it.copy(
                     session = current.copy(user = user, merchant = merchant),
@@ -908,6 +1418,8 @@ class AccountController(
                     busyLabel = null,
                     userDraft = user.toDraft(),
                     merchantDraft = merchant.toDraft(),
+                    wallets = wallets,
+                    preferences = preferences,
                     statusMessage = if (silent) it.statusMessage else "Profile synced with SolVelt Cloud.",
                 )
             }
@@ -916,6 +1428,7 @@ class AccountController(
         } catch (e: SolVeltApiException) {
             if (e.statusCode == 401) {
                 store.clear()
+                wallet.syncPersistedWallets(emptyList())
                 _state.update {
                     AccountUiState(
                         errorMessage = "Your session expired. Please sign in again.",
@@ -938,6 +1451,7 @@ class AccountController(
     fun signOut() {
         val token = _state.value.authToken
         store.clear()
+        wallet.syncPersistedWallets(emptyList())
         _state.value = AccountUiState()
         if (!token.isNullOrBlank()) {
             scope.launch {
@@ -946,17 +1460,48 @@ class AccountController(
         }
     }
 
+    private fun persistCurrentSnapshot(
+        walletsOverride: List<SavedWallet>? = null,
+        preferencesOverride: AccountPreferences? = null,
+    ) {
+        val snap = _state.value
+        val wallets = walletsOverride ?: snap.wallets
+        val prefs = preferencesOverride ?: snap.preferences
+        when (val s = snap.session) {
+            is AuthSessionState.Authenticated -> store.saveAuthenticated(
+                token = s.token,
+                expiresAt = s.expiresAt,
+                user = s.user,
+                merchant = s.merchant,
+                wallets = wallets,
+                preferences = prefs,
+            )
+            is AuthSessionState.Guest -> store.saveGuest(
+                user = s.user,
+                merchant = s.merchant,
+                wallets = wallets,
+                preferences = prefs,
+            )
+            AuthSessionState.Unauthenticated -> Unit
+        }
+    }
+
     private fun applyAuthenticatedResponse(
         token: String,
         expiresAt: String,
-        userDto: com.solvelt.app.core.network.UserProfileDto,
-        merchantDto: com.solvelt.app.core.network.MerchantProfileDto,
+        userDto: UserProfileDto,
+        merchantDto: MerchantProfileDto,
+        walletsDto: List<UserWalletDto> = emptyList(),
+        preferencesDto: AccountPreferencesDto = AccountPreferencesDto(),
         clearPasswords: Boolean,
         statusNote: String? = null,
     ) {
         val user = UserProfile.fromDto(userDto)
         val merchant = MerchantProfile.fromDto(merchantDto)
-        store.saveAuthenticated(token, expiresAt, user, merchant)
+        val wallets = walletsDto.map(SavedWallet::fromDto)
+        val preferences = AccountPreferences.fromDto(preferencesDto)
+        store.saveAuthenticated(token, expiresAt, user, merchant, wallets, preferences)
+        wallet.syncPersistedWallets(wallets)
         val prefilledMerchantDraft = merchant.toDraft().let { m ->
             m.copy(
                 businessEmail = m.businessEmail.ifBlank { user.email.orEmpty() },
@@ -964,15 +1509,18 @@ class AccountController(
                 receivingWallet = m.receivingWallet.ifBlank { user.walletAddress.orEmpty() },
             )
         }
+        val initialRole = if (user.onboardingCompleted) user.accountRole else AccountRole.PERSONAL
         _state.update {
             it.copy(
                 session = AuthSessionState.Authenticated(token, expiresAt, user, merchant),
                 authModalOpen = false,
                 onboardingOverrideOpen = false,
                 onboardingStep = initialOnboardingStep(user),
-                selectedOnboardingRole = if (user.onboardingCompleted) user.accountRole else AccountRole.BOTH,
-                userDraft = user.toDraft().copy(accountRole = if (user.onboardingCompleted) user.accountRole else AccountRole.BOTH),
+                selectedOnboardingRole = initialRole,
+                userDraft = user.toDraft().copy(accountRole = initialRole),
                 merchantDraft = prefilledMerchantDraft,
+                wallets = wallets,
+                preferences = preferences,
                 passwordInput = if (clearPasswords) "" else it.passwordInput,
                 confirmPasswordInput = if (clearPasswords) "" else it.confirmPasswordInput,
                 isBusy = false,

@@ -1,17 +1,24 @@
 import { Hono } from "hono";
 import {
   AccountError,
+  deleteUserWallet,
   getUserBundleById,
+  listUserSessions,
   normalizeOptionalEmail,
   requireDb,
   requireSession,
+  sanitizePreferencesPatch,
   sanitizeText,
+  setActiveUserWallet,
+  upsertUserWallet,
   validateAccountRole,
   validateCurrency,
   validateInvoicePrefix,
   validateLogoBase64,
+  validateMerchantTier,
   validateReceivingWallet,
   validateTaxRateBps,
+  validateWalletCluster,
 } from "../services/accountDb.js";
 import type { Env } from "../types.js";
 
@@ -31,6 +38,8 @@ profileRoutes.get("/v1/profile/me", async (c) => {
     return c.json({
       user: session.user,
       merchant: session.merchant,
+      wallets: session.wallets,
+      preferences: session.preferences,
     });
   } catch (err) {
     const mapped = handleAccountError(err);
@@ -129,7 +138,15 @@ profileRoutes.put("/v1/profile/user", async (c) => {
 
     const updated = await getUserBundleById(db, session.user.id);
     if (!updated) return c.json({ error: "User not found" }, 404);
-    return c.json({ user: updated.user, merchant: updated.merchant }, 200);
+    return c.json(
+      {
+        user: updated.user,
+        merchant: updated.merchant,
+        wallets: updated.wallets,
+        preferences: updated.preferences,
+      },
+      200,
+    );
   } catch (err) {
     const mapped = handleAccountError(err);
     if (mapped) return c.json({ error: mapped.message }, mapped.status);
@@ -142,6 +159,7 @@ profileRoutes.put("/v1/profile/merchant", async (c) => {
     const db = requireDb(c.env);
     const session = await requireSession(db, c.req.header("Authorization"));
     let body: {
+      merchantTier?: unknown;
       businessName?: unknown;
       businessCategory?: unknown;
       businessAddress?: unknown;
@@ -165,6 +183,8 @@ profileRoutes.put("/v1/profile/merchant", async (c) => {
     }
 
     const cur = session.merchant;
+    const merchantTier =
+      body.merchantTier !== undefined ? validateMerchantTier(body.merchantTier) : cur.merchantTier;
     const businessName =
       body.businessName !== undefined ? sanitizeText(body.businessName, 80) : cur.businessName;
     const businessCategory =
@@ -222,7 +242,7 @@ profileRoutes.put("/v1/profile/merchant", async (c) => {
     await db
       .prepare(
         `UPDATE merchant_profiles
-         SET business_name = ?, business_category = ?, business_address = ?,
+         SET merchant_tier = ?, business_name = ?, business_category = ?, business_address = ?,
              business_email = ?, business_phone = ?, tax_id = ?, tax_rate_bps = ?,
              tax_label = ?, invoice_prefix = ?, default_currency = ?,
              receiving_wallet = ?, receipt_footer = ?, logo_base64 = ?,
@@ -230,6 +250,7 @@ profileRoutes.put("/v1/profile/merchant", async (c) => {
          WHERE user_id = ?`,
       )
       .bind(
+        merchantTier,
         businessName,
         businessCategory,
         businessAddress,
@@ -267,7 +288,15 @@ profileRoutes.put("/v1/profile/merchant", async (c) => {
 
     const updated = await getUserBundleById(db, session.user.id);
     if (!updated) return c.json({ error: "User not found" }, 404);
-    return c.json({ user: updated.user, merchant: updated.merchant }, 200);
+    return c.json(
+      {
+        user: updated.user,
+        merchant: updated.merchant,
+        wallets: updated.wallets,
+        preferences: updated.preferences,
+      },
+      200,
+    );
   } catch (err) {
     const mapped = handleAccountError(err);
     if (mapped) return c.json({ error: mapped.message }, mapped.status);
@@ -287,7 +316,180 @@ profileRoutes.post("/v1/profile/onboarding/complete", async (c) => {
 
     const updated = await getUserBundleById(db, session.user.id);
     if (!updated) return c.json({ error: "User not found" }, 404);
-    return c.json({ user: updated.user, merchant: updated.merchant }, 200);
+    return c.json(
+      {
+        user: updated.user,
+        merchant: updated.merchant,
+        wallets: updated.wallets,
+        preferences: updated.preferences,
+      },
+      200,
+    );
+  } catch (err) {
+    const mapped = handleAccountError(err);
+    if (mapped) return c.json({ error: mapped.message }, mapped.status);
+    throw err;
+  }
+});
+
+profileRoutes.get("/v1/profile/wallets", async (c) => {
+  try {
+    const db = requireDb(c.env);
+    const session = await requireSession(db, c.req.header("Authorization"));
+    return c.json(
+      {
+        wallets: session.wallets,
+        user: session.user,
+        merchant: session.merchant,
+      },
+      200,
+    );
+  } catch (err) {
+    const mapped = handleAccountError(err);
+    if (mapped) return c.json({ error: mapped.message }, mapped.status);
+    throw err;
+  }
+});
+
+profileRoutes.post("/v1/profile/wallets", async (c) => {
+  try {
+    const db = requireDb(c.env);
+    const session = await requireSession(db, c.req.header("Authorization"));
+    let body: {
+      cluster?: unknown;
+      address?: unknown;
+      label?: unknown;
+      setActive?: unknown;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON body" }, 400);
+    }
+
+    const cluster = validateWalletCluster(body.cluster);
+    if (typeof body.address !== "string") {
+      return c.json({ error: "address is required" }, 400);
+    }
+    if (body.setActive !== undefined && typeof body.setActive !== "boolean") {
+      return c.json({ error: "setActive must be a boolean" }, 400);
+    }
+
+    const { wallet, wallets } = await upsertUserWallet(db, session.user.id, {
+      cluster,
+      address: body.address,
+      label: body.label !== undefined ? sanitizeText(body.label, 48) : undefined,
+      setActive: body.setActive === undefined ? true : body.setActive,
+    });
+
+    const updated = await getUserBundleById(db, session.user.id);
+    return c.json(
+      {
+        wallet,
+        wallets,
+        user: updated?.user ?? session.user,
+        merchant: updated?.merchant ?? session.merchant,
+      },
+      200,
+    );
+  } catch (err) {
+    const mapped = handleAccountError(err);
+    if (mapped) return c.json({ error: mapped.message }, mapped.status);
+    throw err;
+  }
+});
+
+profileRoutes.put("/v1/profile/wallets/:id/active", async (c) => {
+  try {
+    const db = requireDb(c.env);
+    const session = await requireSession(db, c.req.header("Authorization"));
+    const walletId = c.req.param("id")?.trim() ?? "";
+    if (!walletId) {
+      return c.json({ error: "Wallet id is required" }, 400);
+    }
+    const { wallet, wallets } = await setActiveUserWallet(db, session.user.id, walletId);
+    return c.json(
+      {
+        wallet,
+        wallets,
+        user: session.user,
+        merchant: session.merchant,
+      },
+      200,
+    );
+  } catch (err) {
+    const mapped = handleAccountError(err);
+    if (mapped) return c.json({ error: mapped.message }, mapped.status);
+    throw err;
+  }
+});
+
+profileRoutes.delete("/v1/profile/wallets/:id", async (c) => {
+  try {
+    const db = requireDb(c.env);
+    const session = await requireSession(db, c.req.header("Authorization"));
+    const walletId = c.req.param("id")?.trim() ?? "";
+    if (!walletId) {
+      return c.json({ error: "Wallet id is required" }, 400);
+    }
+    const wallets = await deleteUserWallet(db, session.user.id, walletId);
+    return c.json(
+      {
+        wallets,
+        user: session.user,
+        merchant: session.merchant,
+      },
+      200,
+    );
+  } catch (err) {
+    const mapped = handleAccountError(err);
+    if (mapped) return c.json({ error: mapped.message }, mapped.status);
+    throw err;
+  }
+});
+
+profileRoutes.put("/v1/profile/preferences", async (c) => {
+  try {
+    const db = requireDb(c.env);
+    const session = await requireSession(db, c.req.header("Authorization"));
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON body" }, 400);
+    }
+
+    const nextPreferences = sanitizePreferencesPatch(body, session.preferences);
+    const now = new Date().toISOString();
+    await db
+      .prepare("UPDATE users SET settings_json = ?, updated_at = ? WHERE id = ?")
+      .bind(JSON.stringify(nextPreferences), now, session.user.id)
+      .run();
+
+    const updated = await getUserBundleById(db, session.user.id);
+    if (!updated) return c.json({ error: "User not found" }, 404);
+    return c.json(
+      {
+        preferences: updated.preferences,
+        user: updated.user,
+        merchant: updated.merchant,
+        wallets: updated.wallets,
+      },
+      200,
+    );
+  } catch (err) {
+    const mapped = handleAccountError(err);
+    if (mapped) return c.json({ error: mapped.message }, mapped.status);
+    throw err;
+  }
+});
+
+profileRoutes.get("/v1/profile/sessions", async (c) => {
+  try {
+    const db = requireDb(c.env);
+    const session = await requireSession(db, c.req.header("Authorization"));
+    const sessions = await listUserSessions(db, session.user.id, session.tokenHash);
+    return c.json({ sessions }, 200);
   } catch (err) {
     const mapped = handleAccountError(err);
     if (mapped) return c.json({ error: mapped.message }, mapped.status);

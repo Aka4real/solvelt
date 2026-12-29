@@ -41,6 +41,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,7 +49,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,10 +79,85 @@ import androidx.compose.ui.unit.sp
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.network.FiatRatesData
+import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.network.RouteMode
 import com.solvelt.app.core.ui.CoinGeckoAttributionChip
 import com.solvelt.app.feature.account.MerchantLogoAvatar
+import com.solvelt.app.feature.account.MerchantTier
+import com.solvelt.app.ui.theme.SolVeltSpacing
 import com.solvelt.app.ui.theme.semantic
+import java.util.Locale
+
+internal const val MASKED_BALANCE_TEXT = "••••••"
+internal const val MASKED_TOKEN_LINE = "••••"
+
+internal fun resolveTokenNumericBalance(token: LiquidTokenDto): Double? {
+    val parsedDirect = token.balance.trim()
+        .takeIf { it.isNotEmpty() && it != "—" && it != "-" }
+        ?.replace(",", "")
+        ?.toDoubleOrNull()
+    val rawFormatted = token.balanceRaw?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        TapSettleStateMachine.formatRawTokenAmount(it, token.decimals)
+    }
+    val parsedRaw = rawFormatted?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+    if (parsedDirect != null && parsedDirect.isFinite() && parsedDirect > 0.0) {
+        return parsedDirect
+    }
+    if (parsedRaw != null && parsedRaw > 0.0) {
+        return parsedRaw
+    }
+    return parsedDirect?.takeIf { it.isFinite() && it >= 0.0 } ?: parsedRaw
+}
+
+internal fun resolveTokenUsdValue(token: LiquidTokenDto): Double? {
+    val direct = token.valueUsd?.trim()?.replace(",", "")?.toDoubleOrNull()
+    if (direct != null && direct.isFinite() && direct >= 0.0) return direct
+    val price = token.priceUsd?.trim()?.replace(",", "")?.toDoubleOrNull() ?: return null
+    if (!price.isFinite() || price < 0.0) return null
+    val qty = resolveTokenNumericBalance(token) ?: return null
+    return qty * price
+}
+
+internal fun computeBuyerTotalUsdBalance(tokens: List<LiquidTokenDto>): Double {
+    var total = 0.0
+    for (token in tokens) {
+        total += resolveTokenUsdValue(token) ?: 0.0
+    }
+    return total
+}
+
+internal fun formatBuyerTotalUsdBalance(tokens: List<LiquidTokenDto>, hidden: Boolean): String {
+    if (hidden) return MASKED_BALANCE_TEXT
+    val total = computeBuyerTotalUsdBalance(tokens)
+    return "$" + String.format(Locale.US, "%,.2f", total)
+}
+
+internal fun formatTokenBalanceLine(token: LiquidTokenDto, hidden: Boolean = false): String {
+    if (hidden) return MASKED_TOKEN_LINE
+    val rawFormatted = token.balanceRaw?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        TapSettleStateMachine.formatRawTokenAmount(it, token.decimals)
+    }
+    val direct = token.balance.trim().takeIf { it.isNotEmpty() && it != "—" && it != "-" }
+    val directNum = direct?.replace(",", "")?.toDoubleOrNull()
+    val rawNum = rawFormatted?.toDoubleOrNull()
+    val displayBal = when {
+        direct != null && directNum != null && directNum > 0.0 -> direct
+        rawFormatted != null && rawNum != null && rawNum > 0.0 -> rawFormatted
+        direct != null -> direct
+        rawFormatted != null -> rawFormatted
+        else -> return token.name.ifBlank { "Balance loading" }
+    }
+    val usd = resolveTokenUsdValue(token)?.let { v ->
+        if (v > 0.0) " ($" + String.format(Locale.US, "%,.2f", v) + ")" else ""
+    }.orEmpty()
+    return "$displayBal$usd"
+}
+
+internal fun hasNonDefaultPosTools(uiState: TapSettleUiState): Boolean =
+    !uiState.soundboxEnabled ||
+        uiState.tipPercent > 0 ||
+        uiState.splitCount > 1 ||
+        uiState.itemNote.isNotBlank()
 
 internal fun adaptiveHeroFontSize(displayText: String): TextUnit = when {
     displayText.length <= 6 -> 48.sp
@@ -520,6 +598,123 @@ internal fun VaultSweepGlyph(tint: Color, modifier: Modifier = Modifier.size(16.
     }
 }
 
+@Composable
+internal fun MoreDotsGlyph(tint: Color, modifier: Modifier = Modifier.size(18.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val cy = size.height * 0.50f
+        val r = w * 0.095f
+        drawCircle(color = tint, radius = r, center = Offset(w * 0.22f, cy))
+        drawCircle(color = tint, radius = r, center = Offset(w * 0.50f, cy))
+        drawCircle(color = tint, radius = r, center = Offset(w * 0.78f, cy))
+    }
+}
+
+@Composable
+internal fun EyeGlyph(
+    hidden: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier.size(20.dp),
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.095f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val eye = Path().apply {
+            moveTo(w * 0.10f, h * 0.50f)
+            cubicTo(w * 0.28f, h * 0.22f, w * 0.72f, h * 0.22f, w * 0.90f, h * 0.50f)
+            cubicTo(w * 0.72f, h * 0.78f, w * 0.28f, h * 0.78f, w * 0.10f, h * 0.50f)
+            close()
+        }
+        drawPath(eye, color = tint, style = stroke)
+        if (!hidden) {
+            drawCircle(color = tint, radius = w * 0.13f, center = Offset(w * 0.50f, h * 0.50f))
+        } else {
+            drawCircle(
+                color = tint,
+                radius = w * 0.11f,
+                center = Offset(w * 0.50f, h * 0.50f),
+                style = Stroke(width = w * 0.08f),
+            )
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.18f, h * 0.82f),
+                end = Offset(w * 0.82f, h * 0.18f),
+                strokeWidth = w * 0.10f,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun WalletGlyph(tint: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.10f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.12f, h * 0.22f),
+            size = Size(w * 0.76f, h * 0.58f),
+            cornerRadius = CornerRadius(w * 0.12f),
+            style = stroke,
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.18f, h * 0.22f),
+            end = Offset(w * 0.72f, h * 0.12f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round,
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.60f, h * 0.42f),
+            size = Size(w * 0.28f, h * 0.20f),
+            cornerRadius = CornerRadius(w * 0.06f),
+            style = stroke,
+        )
+        drawCircle(color = tint, radius = w * 0.055f, center = Offset(w * 0.72f, h * 0.52f))
+    }
+}
+
+@Composable
+internal fun RefreshGlyph(tint: Color, modifier: Modifier = Modifier.size(15.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.12f
+        drawArc(
+            color = tint,
+            startAngle = -55f,
+            sweepAngle = 290f,
+            useCenter = false,
+            topLeft = Offset(w * 0.16f, h * 0.16f),
+            size = Size(w * 0.68f, h * 0.68f),
+            style = Stroke(width = sw, cap = StrokeCap.Round),
+        )
+        val arrow = Path().apply {
+            moveTo(w * 0.60f, h * 0.14f)
+            lineTo(w * 0.80f, h * 0.24f)
+            lineTo(w * 0.64f, h * 0.36f)
+        }
+        drawPath(arrow, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+internal fun SlidersGlyph(tint: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.10f
+        drawLine(tint, Offset(w * 0.14f, h * 0.30f), Offset(w * 0.86f, h * 0.30f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawCircle(color = tint, radius = w * 0.11f, center = Offset(w * 0.34f, h * 0.30f))
+        drawLine(tint, Offset(w * 0.14f, h * 0.70f), Offset(w * 0.86f, h * 0.70f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawCircle(color = tint, radius = w * 0.11f, center = Offset(w * 0.66f, h * 0.70f))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Expressive Mode Switcher (Collect / Pay)
 // ---------------------------------------------------------------------------
@@ -538,7 +733,7 @@ internal fun TapSettleModeSwitcher(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(999.dp),
         color = cs.surfaceContainerHigh,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -563,14 +758,13 @@ internal fun TapSettleModeSwitcher(
                     .height(48.dp),
                 shape = RoundedCornerShape(999.dp),
                 color = cs.primaryContainer,
-                shadowElevation = 2.dp,
             ) {}
 
             Row(modifier = Modifier.fillMaxWidth()) {
                 ModeSegmentButton(
                     selected = activeMode == TapSettleMode.MERCHANT,
                     enabled = enabled,
-                    label = "Collect POS",
+                    label = TapSettleMode.MERCHANT.label,
                     glyph = { tint -> StorefrontGlyph(tint = tint) },
                     onClick = {
                         if (activeMode != TapSettleMode.MERCHANT) {
@@ -583,7 +777,7 @@ internal fun TapSettleModeSwitcher(
                 ModeSegmentButton(
                     selected = activeMode == TapSettleMode.BUYER,
                     enabled = enabled,
-                    label = "Pay Checkout",
+                    label = TapSettleMode.BUYER.label,
                     glyph = { tint -> QrScanGlyph(tint = tint) },
                     onClick = {
                         if (activeMode != TapSettleMode.BUYER) {
@@ -637,6 +831,8 @@ private fun ModeSegmentButton(
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -663,12 +859,12 @@ internal fun PosNumericKeypad(
     }
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm),
     ) {
         rows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm),
             ) {
                 row.forEach { key ->
                     KeypadButton(
@@ -711,12 +907,12 @@ private fun KeypadButton(
 
     Surface(
         modifier = modifier
-            .height(56.dp)
+            .height(58.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .combinedClickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -737,11 +933,11 @@ private fun KeypadButton(
             .semantics {
                 contentDescription = if (isBackspace) "Backspace digit, hold to clear" else "Key $key"
             },
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = containerColor,
         border = BorderStroke(
             width = 1.dp,
-            color = if (pressed && enabled) cs.primary.copy(alpha = 0.45f) else cs.outlineVariant.copy(alpha = 0.55f),
+            color = if (pressed && enabled) cs.primary.copy(alpha = 0.4f) else cs.outlineVariant.copy(alpha = 0.35f),
         ),
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -1265,3 +1461,390 @@ internal fun CurrencyPickerSheet(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Merchant Setup Onboarding, Gate & Personal Upsell (Commercial / Personal)
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun MerchantSetupOnboardingCard(
+    onStartMerchantCreation: (MerchantTier) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    var selectedTier by remember { mutableStateOf(MerchantTier.COMMERCIAL) }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.25f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            cs.primary.copy(alpha = 0.10f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+                .padding(SolVeltSpacing.xl),
+            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Surface(
+                        modifier = Modifier.size(40.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.primaryContainer,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            StorefrontGlyph(tint = cs.onPrimaryContainer, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Finish Merchant Setup",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = "Brand invoices, receipts & settlement wallet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Later", color = cs.onSurfaceVariant)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm),
+            ) {
+                MerchantTierOptionChip(
+                    tier = MerchantTier.COMMERCIAL,
+                    selected = selectedTier == MerchantTier.COMMERCIAL,
+                    onClick = { selectedTier = MerchantTier.COMMERCIAL },
+                    modifier = Modifier.weight(1f),
+                )
+                MerchantTierOptionChip(
+                    tier = MerchantTier.PERSONAL,
+                    selected = selectedTier == MerchantTier.PERSONAL,
+                    onClick = { selectedTier = MerchantTier.PERSONAL },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Text(
+                text = selectedTier.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+            )
+
+            Button(
+                onClick = { onStartMerchantCreation(selectedTier) },
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+            ) {
+                Text(
+                    text = "Create Merchant Business Profile",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MerchantTierOptionChip(
+    tier: MerchantTier,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) cs.primaryContainer else cs.surfaceContainer,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.4f),
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (tier == MerchantTier.COMMERCIAL) "Commercial" else "Personal",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                maxLines = 1,
+            )
+            if (selected) {
+                Spacer(Modifier.width(6.dp))
+                CheckCircleGlyph(
+                    tint = cs.onPrimary,
+                    fillColor = cs.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MerchantUpsellFooterCard(
+    onOpenTierPicker: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onOpenTierPicker,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SolVeltSpacing.lg, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                modifier = Modifier.size(36.dp),
+                shape = CircleShape,
+                color = cs.secondaryContainer,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    StorefrontGlyph(tint = cs.onSecondaryContainer, modifier = Modifier.size(17.dp))
+                }
+            }
+            Text(
+                text = "Collecting payments? Create a Commercial or Personal Merchant account",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = cs.surfaceContainerHigh,
+            ) {
+                Text(
+                    text = "Set up",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.primary,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun MerchantAccountGateCard(
+    onStartMerchantCreation: (MerchantTier) -> Unit,
+    onBackToPayCheckout: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.4f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(SolVeltSpacing.xl),
+            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Surface(
+                modifier = Modifier.size(56.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = cs.primaryContainer,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    StorefrontGlyph(tint = cs.onPrimaryContainer, modifier = Modifier.size(26.dp))
+                }
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Merchant Account Required",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = "Choose Commercial or Personal Merchant to unlock Collect POS, branded invoices, and verified shift receipts.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.sm),
+            ) {
+                Button(
+                    onClick = { onStartMerchantCreation(MerchantTier.COMMERCIAL) },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp),
+                ) {
+                    Text("Create Commercial Merchant", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onStartMerchantCreation(MerchantTier.PERSONAL) },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                ) {
+                    Text("Create Personal Merchant", fontWeight = FontWeight.SemiBold)
+                }
+                TextButton(
+                    onClick = onBackToPayCheckout,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    Text("Back to Pay Checkout")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun MerchantTierPickerSheet(
+    onSelectTier: (MerchantTier) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = SolVeltSpacing.xl)
+                .padding(bottom = SolVeltSpacing.xxl),
+            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Create Merchant Account",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Choose how you want to collect Solana Pay settlements.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+
+            MerchantTier.entries.forEach { tier ->
+                Surface(
+                    onClick = {
+                        onDismiss()
+                        onSelectTier(tier)
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    color = cs.surfaceContainerLow,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 84.dp)
+                            .padding(SolVeltSpacing.lg),
+                        horizontalArrangement = Arrangement.spacedBy(SolVeltSpacing.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(44.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (tier == MerchantTier.COMMERCIAL) cs.primaryContainer else cs.secondaryContainer,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                StorefrontGlyph(
+                                    tint = if (tier == MerchantTier.COMMERCIAL) cs.onPrimaryContainer else cs.onSecondaryContainer,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = tier.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = tier.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

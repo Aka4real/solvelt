@@ -289,8 +289,8 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
       if (url.includes("/simple/price")) {
         return new Response(
           JSON.stringify({
-            "usd-coin": { usd: 1.0 },
-            solana: { usd: 120.0 },
+            "usd-coin": { usd: 1.0, usd_24h_change: -0.0123 },
+            solana: { usd: 120.0, usd_24h_change: 4.56789 },
           }),
           { status: 200 },
         );
@@ -324,7 +324,13 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
     expect(devnetRes.status).toBe(200);
     const devnetJson = (await devnetRes.json()) as {
       cluster: string;
-      tokens: Array<{ mint: string; symbol: string; balance: string; valueUsd: string }>;
+      tokens: Array<{
+        mint: string;
+        symbol: string;
+        balance: string;
+        valueUsd: string;
+        h24PriceChangePercentage: string | null;
+      }>;
     };
     expect(devnetJson.cluster).toBe("devnet");
     expect(devnetJson.tokens[0]).toMatchObject({
@@ -332,12 +338,14 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
       symbol: "SOL",
       balance: "2",
       valueUsd: "240.0000",
+      h24PriceChangePercentage: "4.5679",
     });
     expect(devnetJson.tokens[1]).toMatchObject({
       mint: USDC_MINT_DEVNET,
       symbol: "USDC",
       balance: "15",
       valueUsd: "15.0000",
+      h24PriceChangePercentage: "-0.0123",
     });
   });
 
@@ -2234,5 +2242,203 @@ describe("SolVelt Cloudflare Worker Proxy", () => {
     );
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+  });
+
+  it("backfills missing 24h changes, keeps RWA tokens out of topCryptoMover when crypto exists, and ignores dust spam", async () => {
+    const mockKv = createMockKv();
+    const env = makeEnv({ SOLVELT_KV: mockKv });
+    const DUST_MINT = "DustSpam11111111111111111111111111111111111";
+
+    await mockKv.put(
+      "rwa:solana-whitelist:v2",
+      JSON.stringify({
+        updatedAt: "2026-12-28T00:00:00Z",
+        byMint: {
+          [NVDAX_MINT]: {
+            mint: NVDAX_MINT,
+            coinId: "nvidia-xstock",
+            symbol: "NVDAx",
+            name: "NVIDIA xStock",
+            rwaId: "nvidia",
+            rwaSymbol: "NVDA",
+            rwaName: "NVIDIA",
+            issuerId: "backed",
+            issuerName: "Backed Finance",
+          },
+        },
+        bySymbol: {},
+      }),
+    );
+
+    const calledUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes("/balances")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                wallet_address: PAYER_ADDR,
+                total_value_usd: "1000.00",
+                total_holdings: 4,
+                balances: [
+                  {
+                    network: "solana",
+                    address: null,
+                    token_type: "native",
+                    name: "Solana",
+                    symbol: "SOL",
+                    decimals: 9,
+                    coingecko_coin_id: "solana",
+                    balance: "2.0",
+                    price_usd: "120.0",
+                    value_usd: "240.0",
+                    h24_price_change_percentage: null,
+                  },
+                  {
+                    network: "solana",
+                    address: NVDAX_MINT,
+                    token_type: "spl",
+                    name: "NVIDIA xStock",
+                    symbol: "NVDAx",
+                    decimals: 8,
+                    coingecko_coin_id: "nvidia-xstock",
+                    balance: "4.0",
+                    price_usd: "150.0",
+                    value_usd: "600.0",
+                    h24_price_change_percentage: "18.5",
+                  },
+                  {
+                    network: "solana",
+                    address: MEME_MINT,
+                    token_type: "spl",
+                    name: "Bonk",
+                    symbol: "BONK",
+                    decimals: 5,
+                    balance: "1000000",
+                    price_usd: "0.00016",
+                    value_usd: "160.0",
+                    h24_price_change_percentage: null,
+                  },
+                  {
+                    network: "solana",
+                    address: DUST_MINT,
+                    token_type: "spl",
+                    name: "Airdrop Spam",
+                    symbol: "SPAM",
+                    decimals: 6,
+                    balance: "1",
+                    price_usd: "0.0005",
+                    value_usd: "0.0005",
+                    h24_price_change_percentage: "950.0",
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/pnl")) {
+        return new Response(JSON.stringify({ data: { attributes: {} } }), { status: 200 });
+      }
+      if (url.includes("/simple/price")) {
+        expect(url).toContain("ids=solana");
+        expect(url).toContain("include_24hr_change=true");
+        return new Response(
+          JSON.stringify({
+            solana: { usd: 120.0, usd_24h_change: -3.25 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/onchain/simple/networks/solana/token_price/")) {
+        expect(url).toContain("include_24hr_price_change=true");
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                h24_price_change_percentage: {
+                  [MEME_MINT]: "9.75",
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/rwas/markets")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes("/insights")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch;
+
+    const res = await app.request(`/v1/wallet/${PAYER_ADDR}/pulse`, {}, env);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      topCryptoMover: { mint: string; symbol: string; change24hPct: number } | null;
+      holdings: Array<{ mint: string; h24PriceChangePercentage: string | null }>;
+    };
+    expect(mockKv.store.has(`pulse:solana:v3:${PAYER_ADDR}`)).toBe(true);
+    expect(json.holdings.find((h) => h.mint === SOL_MINT)?.h24PriceChangePercentage).toBe("-3.25");
+    expect(json.holdings.find((h) => h.mint === MEME_MINT)?.h24PriceChangePercentage).toBe("9.75");
+    // BONK (+9.75%) beats SOL (-3.25%) while NVDAx (+18.5%, RWA) and SPAM (+950%, dust < $0.01) are excluded
+    expect(json.topCryptoMover).toMatchObject({
+      mint: MEME_MINT,
+      symbol: "BONK",
+      change24hPct: 9.75,
+    });
+    expect(calledUrls.some((u) => u.includes("/onchain/simple/networks/solana/token_price/"))).toBe(
+      true,
+    );
+
+    // Fallback when ALL holdings are dust (< $0.01)
+    const dustOnlyAddr = MERCHANT_ADDR;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/balances")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attributes: {
+                wallet_address: dustOnlyAddr,
+                total_value_usd: "0.002",
+                total_holdings: 1,
+                balances: [
+                  {
+                    network: "solana",
+                    address: DUST_MINT,
+                    token_type: "spl",
+                    name: "Micro Token",
+                    symbol: "MICRO",
+                    decimals: 6,
+                    balance: "1",
+                    price_usd: "0.002",
+                    value_usd: "0.002",
+                    h24_price_change_percentage: "12.5",
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/pnl")) return new Response(JSON.stringify({ data: { attributes: {} } }), { status: 200 });
+      if (url.includes("/rwas/markets")) return new Response(JSON.stringify([]), { status: 200 });
+      if (url.includes("/insights")) return new Response(JSON.stringify([]), { status: 200 });
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch;
+
+    const dustRes = await app.request(`/v1/wallet/${dustOnlyAddr}/pulse`, {}, env);
+    expect(dustRes.status).toBe(200);
+    const dustJson = (await dustRes.json()) as {
+      topCryptoMover: { symbol: string; change24hPct: number } | null;
+    };
+    expect(dustJson.topCryptoMover).toMatchObject({ symbol: "MICRO", change24hPct: 12.5 });
   });
 });

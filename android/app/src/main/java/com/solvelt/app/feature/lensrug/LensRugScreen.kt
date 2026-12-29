@@ -2,22 +2,29 @@ package com.solvelt.app.feature.lensrug
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -74,7 +81,7 @@ fun LensRugScreen(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         TokenSearchSection(
             query = uiState.searchQuery,
@@ -102,17 +109,17 @@ fun LensRugScreen(
             onSubmitPaste = onSubmitPaste,
         )
 
-        if (uiState.sourceNotice != null && uiState.activeMint != null) {
-            Text(
-                text = "Source: ${uiState.sourceNotice}",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        PopularTokensContainer(
+            activeMint = uiState.activeMint,
+            onSelectPreset = { preset ->
+                onInspectMint(preset.mint, "Popular · ${preset.symbol}")
+            },
+        )
 
         if (uiState.xrayError != null) {
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.outlinedCardColors(
                     containerColor = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -122,7 +129,7 @@ fun LensRugScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -131,7 +138,10 @@ fun LensRugScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = onDismissError) {
+                    TextButton(
+                        onClick = onDismissError,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text("Dismiss")
                     }
                 }
@@ -154,6 +164,23 @@ fun LensRugScreen(
             activeMint = uiState.activeMint,
             onInspectMint = onInspectMint,
         )
+
+        if (uiState.sourceNotice != null && uiState.activeMint != null) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            ) {
+                Text(
+                    text = "Source: ${uiState.sourceNotice}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
 
         if (uiState.xrayLoading) {
             LensRugShimmerCard()
@@ -210,7 +237,7 @@ private fun TokenSearchSection(
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(20.dp),
             label = { Text("Search Solana Tokens (Name, Ticker, or Mint)") },
             placeholder = { Text("e.g., USDC, JUP, NVDAx, or mint address") },
             trailingIcon = {
@@ -232,16 +259,16 @@ private fun TokenSearchSection(
         )
 
         if (query.isNotBlank()) {
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(10.dp),
+                        .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (detectedMint != null) {
@@ -250,7 +277,7 @@ private fun TokenSearchSection(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectMint(detectedMint, "Direct Mint Search")
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
                             modifier = Modifier.fillMaxWidth(),
@@ -322,7 +349,7 @@ private fun TokenSearchSection(
                             results.forEachIndexed { index, item ->
                                 if (index > 0) {
                                     HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                     )
                                 }
                                 TokenSearchResultRow(
@@ -364,14 +391,16 @@ private fun TokenSearchResultRow(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -391,7 +420,7 @@ private fun TokenSearchResultRow(
                     )
                     if (item.isVerifiedRwa) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = CircleShape,
                             color = MaterialTheme.semantic.successContainer,
                             contentColor = MaterialTheme.semantic.onSuccessContainer,
                         ) {
@@ -401,7 +430,7 @@ private fun TokenSearchResultRow(
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             )
                         }
                     }
@@ -452,308 +481,115 @@ private fun WatchlistAndRecentStrip(
     }
     val hasUnpinned = recentScans.any { it.mint !in watchlistMints }
 
-    Column(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Watchlist & Recent Scans",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (hasUnpinned) {
-                TextButton(
-                    onClick = onClearHistory,
-                ) {
-                    Text(
-                        text = "Clear History",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
-        }
-
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(ordered, key = { it.mint }) { item ->
-                val isPinned = item.mint in watchlistMints
-                val selected = activeMint == item.mint
-                val verdictIcon = when (item.verdict) {
-                    XrayVerdict.VERIFIED_RWA, XrayVerdict.SAFE -> "✓"
-                    XrayVerdict.CAUTION -> "▲"
-                    XrayVerdict.DANGER -> "✕"
-                }
-                val verdictColor = when (item.verdict) {
-                    XrayVerdict.VERIFIED_RWA, XrayVerdict.SAFE -> MaterialTheme.semantic.success
-                    XrayVerdict.CAUTION -> MaterialTheme.semantic.warning
-                    XrayVerdict.DANGER -> MaterialTheme.colorScheme.error
-                }
-                val subtitle = formatUsdPrice(item.priceUsd)
-                    ?: item.issuerName?.takeIf { it.isNotBlank() }
-                    ?: shortenSolanaAddress(item.mint)
-
-                Surface(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val prefix = if (isPinned) "Watchlist" else "Recent"
-                        onInspectMint(item.mint, "$prefix · ${item.symbol}")
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else if (isPinned) {
-                            MaterialTheme.semantic.warning.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        },
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .width(136.dp)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (isPinned) "★ ${item.symbol}" else item.symbol,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = verdictIcon,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = verdictColor,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LensRugIdleGuideCard() {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Instant 4-Pillar Forensic X-Ray",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "Search any Solana token, tap a Verified RWA above, pick a popular token, paste a mint/DEX link, or share a token screenshot to SolVelt to inspect:",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                ForensicGuideBadge("RWA Whitelist", Modifier.weight(1f))
-                ForensicGuideBadge("Mint & Freeze", Modifier.weight(1f))
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ForensicGuideBadge("Top-10 Holders", Modifier.weight(1f))
-                ForensicGuideBadge("Wash-Trade Scan", Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ForensicGuideBadge(
-    label: String,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-    ) {
-        Text(
-            text = "✓ $label",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-        )
-    }
-}
-
-@Composable
-private fun LiveVerifiedRwasStrip(
-    rwaMarkets: List<SolanaRwaMarketItemDto>,
-    loading: Boolean,
-    activeMint: String?,
-    onInspectMint: (mint: String, sourceLabel: String) -> Unit,
-) {
-    if (!loading && rwaMarkets.isEmpty()) return
-
-    val haptic = LocalHapticFeedback.current
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Live Verified Solana RWAs",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "CoinGecko Whitelist",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.tertiary,
-            )
-        }
-
-        if (loading && rwaMarkets.isEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                repeat(3) {
-                    ShimmerPlaceholder(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(74.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    )
+                Text(
+                    text = "Watchlist & Recent Scans",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (hasUnpinned) {
+                    TextButton(
+                        onClick = onClearHistory,
+                        modifier = Modifier.heightIn(min = 40.dp),
+                    ) {
+                        Text(
+                            text = "Clear History",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
                 }
             }
-        } else {
+
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(rwaMarkets, key = { it.mint }) { item ->
+                items(ordered, key = { it.mint }) { item ->
+                    val isPinned = item.mint in watchlistMints
                     val selected = activeMint == item.mint
-                    val displaySymbol = item.symbol.ifBlank { item.rwaSymbol }.uppercase(Locale.US)
-                    val priceText = item.priceUsd?.let {
-                        String.format(Locale.US, "$%.2f", it)
-                    } ?: "Live RWA"
-                    val pct = item.priceChange24hPct
-                    val isUp = (pct ?: 0.0) >= 0.0
-                    val deltaColor = if (isUp) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.error
+                    val verdictIcon = when (item.verdict) {
+                        XrayVerdict.VERIFIED_RWA, XrayVerdict.SAFE -> "✓"
+                        XrayVerdict.CAUTION -> "▲"
+                        XrayVerdict.DANGER -> "✕"
                     }
+                    val verdictColor = when (item.verdict) {
+                        XrayVerdict.VERIFIED_RWA, XrayVerdict.SAFE -> MaterialTheme.semantic.success
+                        XrayVerdict.CAUTION -> MaterialTheme.semantic.warning
+                        XrayVerdict.DANGER -> MaterialTheme.colorScheme.error
+                    }
+                    val subtitle = formatUsdPrice(item.priceUsd)
+                        ?: item.issuerName?.takeIf { it.isNotBlank() }
+                        ?: shortenSolanaAddress(item.mint)
 
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onInspectMint(item.mint, "RWA Market ($displaySymbol)")
+                            val prefix = if (isPinned) "Watchlist" else "Recent"
+                            onInspectMint(item.mint, "$prefix · ${item.symbol}")
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
                         } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
+                            MaterialTheme.colorScheme.surfaceContainer
                         },
                         border = BorderStroke(
                             width = if (selected) 1.5.dp else 1.dp,
                             color = if (selected) {
                                 MaterialTheme.colorScheme.primary
+                            } else if (isPinned) {
+                                MaterialTheme.semantic.warning.copy(alpha = 0.6f)
                             } else {
-                                MaterialTheme.colorScheme.outlineVariant
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                             },
                         ),
                     ) {
                         Column(
                             modifier = Modifier
-                                .width(160.dp)
+                                .width(140.dp)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = displaySymbol,
+                                    text = if (isPinned) "★ ${item.symbol}" else item.symbol,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (pct != null) {
-                                    val arrow = if (isUp) "▲" else "▼"
-                                    Text(
-                                        text = "$arrow ${String.format(Locale.US, "%+.2f%%", pct)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = deltaColor,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = verdictIcon,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = verdictColor,
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
                             Text(
-                                text = priceText,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = item.issuerName.ifBlank { "Verified Issuer" },
+                                text = subtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -768,12 +604,239 @@ private fun LiveVerifiedRwasStrip(
 }
 
 @Composable
-private fun LensRugShimmerCard() {
-    Card(
+private fun LensRugIdleGuideCard() {
+    val pillars = listOf("RWA Whitelist", "Mint & Freeze", "Top-10 Holders", "Wash-Trade Scan")
+
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Instant 4-Pillar Forensic X-Ray",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Search any Solana token, tap a Verified RWA, pick a popular token, paste a mint/DEX link, or share a screenshot to SolVelt.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            ) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .widthIn(min = maxWidth)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        pillars.forEachIndexed { index, label ->
+                            if (index > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(12.dp)
+                                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "✓",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.semantic.success,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveVerifiedRwasStrip(
+    rwaMarkets: List<SolanaRwaMarketItemDto>,
+    loading: Boolean,
+    activeMint: String?,
+    onInspectMint: (mint: String, sourceLabel: String) -> Unit,
+) {
+    if (!loading && rwaMarkets.isEmpty()) return
+
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Live Verified Solana RWAs",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "CoinGecko Whitelist",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
+
+            if (loading && rwaMarkets.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    repeat(3) {
+                        ShimmerPlaceholder(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(76.dp),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                    }
+                }
+            } else {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(rwaMarkets, key = { it.mint }) { item ->
+                        val selected = activeMint == item.mint
+                        val displaySymbol = item.symbol.ifBlank { item.rwaSymbol }.uppercase(Locale.US)
+                        val priceText = item.priceUsd?.let {
+                            String.format(Locale.US, "$%.2f", it)
+                        } ?: "Live RWA"
+                        val pct = item.priceChange24hPct
+                        val isUp = (pct ?: 0.0) >= 0.0
+                        val deltaColor = if (isUp) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onInspectMint(item.mint, "RWA Market ($displaySymbol)")
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                },
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .width(164.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = displaySymbol,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (pct != null) {
+                                        val arrow = if (isUp) "▲" else "▼"
+                                        Text(
+                                            text = "$arrow ${String.format(Locale.US, "%+.2f%%", pct)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = deltaColor,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = priceText,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = item.issuerName.ifBlank { "Verified Issuer" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LensRugShimmerCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     ) {
         Column(
             modifier = Modifier
@@ -802,20 +865,20 @@ private fun LensRugShimmerCard() {
                 }
                 ShimmerPlaceholder(
                     modifier = Modifier.size(84.dp),
-                    shape = RoundedCornerShape(42.dp),
+                    shape = CircleShape,
                 )
             }
             ShimmerPlaceholder(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(84.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
             )
             ShimmerPlaceholder(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
             )
             Text(
                 text = "Analyzing CoinGecko RWA whitelist, authorities, OHLCV & anomalous trades…",

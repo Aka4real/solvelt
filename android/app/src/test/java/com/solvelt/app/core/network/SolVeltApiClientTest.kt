@@ -1154,4 +1154,223 @@ class SolVeltApiClientTest {
             api.close()
         }
     }
+
+    @Test
+    fun `devnet liquid tokens decode h24PriceChangePercentage and profile envelopes decode wallets and preferences`() = runBlocking {
+        val devWallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/v1/pos/liquid-tokens" -> respond(
+                    content = """
+                        {
+                          "wallet": "$devWallet",
+                          "cluster": "devnet",
+                          "tokens": [
+                            {
+                              "mint": "So11111111111111111111111111111111111111112",
+                              "tokenType": "native",
+                              "name": "Solana",
+                              "symbol": "SOL",
+                              "decimals": 9,
+                              "balance": "1.5",
+                              "priceUsd": "150.0",
+                              "valueUsd": "225.0",
+                              "h24PriceChangePercentage": "5.42"
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                "/v1/profile/me" -> {
+                    assertEquals("Bearer tok_prof", request.headers[HttpHeaders.Authorization])
+                    respond(
+                        content = """
+                            {
+                              "user": { "id": "u-1", "accountRole": "both", "fullName": "Ada" },
+                              "merchant": { "userId": "u-1", "businessName": "Ada Studio", "merchantTier": "personal", "isRegistered": true },
+                              "wallets": [
+                                { "id": "w-1", "cluster": "devnet", "address": "$devWallet", "label": "Primary", "isActive": true }
+                              ],
+                              "preferences": {
+                                "defaultCurrency": "usd",
+                                "defaultSlippageBps": 200,
+                                "autoWatchPayments": false,
+                                "cloudReceiptsEnabled": true,
+                                "requireConfirmHighValue": true,
+                                "hideBalancesByDefault": true,
+                                "soundboxEnabled": false,
+                                "notifyPaymentConfirmed": true,
+                                "notifyFraudAlerts": true,
+                                "notifyWatchlistMovers": false,
+                                "notifySecurityAlerts": true
+                              }
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                else -> error("Unexpected path: ${request.url.encodedPath}")
+            }
+        }
+
+        val api = SolVeltApiClient(baseUrl = "https://solvelt.test", engine = engine)
+        try {
+            val tokens = api.fetchLiquidTokens(devWallet, ClusterConfig.DEVNET)
+            assertEquals("5.42", tokens.tokens.single().h24PriceChangePercentage)
+
+            val profile = api.fetchMyProfile("tok_prof")
+            assertEquals("personal", profile.merchant.merchantTier)
+            assertEquals(1, profile.wallets.size)
+            assertEquals("Primary", profile.wallets.single().label)
+            assertEquals("usd", profile.preferences.defaultCurrency)
+            assertEquals(200, profile.preferences.defaultSlippageBps)
+            assertFalse(profile.preferences.autoWatchPayments)
+            assertTrue(profile.preferences.hideBalancesByDefault)
+            assertFalse(profile.preferences.notifyWatchlistMovers)
+        } finally {
+            api.close()
+        }
+    }
+
+    @Test
+    fun `multi-wallet preferences sessions and logout-others endpoints match proxy contract`() = runBlocking {
+        val seenMethods = mutableListOf<String>()
+        var addWalletBody = ""
+        var prefsBody = ""
+        var merchantBody = ""
+        val engine = MockEngine { request ->
+            assertEquals("Bearer tok_xyz", request.headers[HttpHeaders.Authorization])
+            val bodyText = (request.body as? OutgoingContent.ByteArrayContent)
+                ?.bytes()
+                ?.decodeToString()
+                .orEmpty()
+            seenMethods.add("${request.method.value} ${request.url.encodedPath}")
+            when {
+                request.method == HttpMethod.Get && request.url.encodedPath == "/v1/profile/wallets" -> respond(
+                    content = """{"wallets":[{"id":"w-1","cluster":"devnet","address":"addr1","label":"Dev","isActive":true}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                request.method == HttpMethod.Post && request.url.encodedPath == "/v1/profile/wallets" -> {
+                    addWalletBody = bodyText
+                    respond(
+                        content = """{"wallets":[{"id":"w-2","cluster":"mainnet-beta","address":"addr2","label":"Vault","isActive":true}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                request.method == HttpMethod.Put && request.url.encodedPath == "/v1/profile/wallets/w-2/active" -> respond(
+                    content = """{"wallets":[{"id":"w-2","cluster":"mainnet-beta","address":"addr2","label":"Vault","isActive":true}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                request.method == HttpMethod.Delete && request.url.encodedPath == "/v1/profile/wallets/w-2" -> respond(
+                    content = """{"wallets":[]}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                request.method == HttpMethod.Put && request.url.encodedPath == "/v1/profile/preferences" -> {
+                    prefsBody = bodyText
+                    respond(
+                        content = """{"preferences":{"defaultCurrency":"gbp","defaultSlippageBps":75,"soundboxEnabled":false}}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                request.method == HttpMethod.Get && request.url.encodedPath == "/v1/profile/sessions" -> respond(
+                    content = """{"sessions":[{"id":"s-1","deviceLabel":"Seeker","createdAt":"2026-12-29T00:00:00Z","expiresAt":"2027-01-29T00:00:00Z","isCurrent":true}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                request.method == HttpMethod.Post && request.url.encodedPath == "/v1/auth/logout-others" -> respond(
+                    content = """{"ok":true}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                request.method == HttpMethod.Put && request.url.encodedPath == "/v1/profile/merchant" -> {
+                    merchantBody = bodyText
+                    respond(
+                        content = """{"user":{"id":"u-1"},"merchant":{"userId":"u-1","merchantTier":"personal","isRegistered":true}}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                else -> error("Unexpected request: ${request.method} ${request.url.encodedPath}")
+            }
+        }
+
+        val api = SolVeltApiClient(baseUrl = "https://solvelt.test", engine = engine)
+        try {
+            val fetched = api.fetchUserWallets("tok_xyz")
+            assertEquals("w-1", fetched.wallets.single().id)
+
+            val added = api.addUserWallet(
+                authToken = "tok_xyz",
+                req = AddUserWalletRequestDto(
+                    cluster = "mainnet-beta",
+                    address = "addr2",
+                    label = "Vault",
+                    setActive = true,
+                ),
+            )
+            assertTrue(addWalletBody.contains("\"cluster\":\"mainnet-beta\""))
+            assertTrue(addWalletBody.contains("\"label\":\"Vault\""))
+            assertEquals("w-2", added.wallets.single().id)
+
+            val activated = api.setActiveUserWallet("tok_xyz", "w-2")
+            assertTrue(activated.wallets.single().isActive)
+
+            val deleted = api.deleteUserWallet("tok_xyz", "w-2")
+            assertTrue(deleted.wallets.isEmpty())
+
+            val updatedPrefs = api.updateAccountPreferences(
+                authToken = "tok_xyz",
+                prefs = AccountPreferencesDto(
+                    defaultCurrency = "gbp",
+                    defaultSlippageBps = 75,
+                    soundboxEnabled = false,
+                ),
+            )
+            assertTrue(prefsBody.contains("\"defaultCurrency\":\"gbp\""))
+            assertTrue(prefsBody.contains("\"defaultSlippageBps\":75"))
+            assertEquals("gbp", updatedPrefs.preferences.defaultCurrency)
+            assertFalse(updatedPrefs.preferences.soundboxEnabled)
+
+            val sessions = api.fetchAccountSessions("tok_xyz")
+            assertEquals("Seeker", sessions.sessions.single().deviceLabel)
+            assertTrue(sessions.sessions.single().isCurrent)
+
+            val revoked = api.revokeOtherSessions("tok_xyz")
+            assertTrue(revoked.ok)
+
+            val merchantRes = api.updateMerchantProfile(
+                bearerToken = "tok_xyz",
+                request = UpdateMerchantProfileRequestDto(
+                    businessName = "Solo Studio",
+                    businessCategory = "Freelance / Studio",
+                    businessAddress = "",
+                    businessEmail = "",
+                    businessPhone = "",
+                    taxId = "",
+                    taxRateBps = 0,
+                    taxLabel = "VAT",
+                    invoicePrefix = "SS",
+                    defaultCurrency = "gbp",
+                    receivingWallet = "addr2",
+                    receiptFooter = "Thanks!",
+                    logoBase64 = "",
+                    isRegistered = true,
+                    merchantTier = "personal",
+                ),
+            )
+            assertTrue(merchantBody.contains("\"merchantTier\":\"personal\""))
+            assertEquals("personal", merchantRes.merchant.merchantTier)
+            assertEquals(8, seenMethods.size)
+        } finally {
+            api.close()
+        }
+    }
 }

@@ -61,6 +61,9 @@ import com.solvelt.app.feature.account.UserProfile
 import com.solvelt.app.ui.theme.SolVeltTextStyles
 import com.solvelt.app.ui.theme.semantic
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -545,33 +548,39 @@ private fun PulseErrorBanner(
 private fun PulseShimmerCard() {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                com.solvelt.app.core.ui.ShimmerPlaceholder(
+                    modifier = Modifier
+                        .width(160.dp)
+                        .height(16.dp),
+                    shape = CircleShape,
+                )
+                com.solvelt.app.core.ui.ShimmerPlaceholder(
+                    modifier = Modifier
+                        .width(68.dp)
+                        .height(24.dp),
+                    shape = CircleShape,
+                )
+            }
             com.solvelt.app.core.ui.ShimmerPlaceholder(
                 modifier = Modifier
-                    .width(160.dp)
-                    .height(16.dp),
-                shape = RoundedCornerShape(6.dp),
-            )
-            com.solvelt.app.core.ui.ShimmerPlaceholder(
-                modifier = Modifier
-                    .width(190.dp)
-                    .height(38.dp),
-                shape = RoundedCornerShape(10.dp),
-            )
-            com.solvelt.app.core.ui.ShimmerPlaceholder(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(12.dp),
-                shape = RoundedCornerShape(6.dp),
+                    .width(200.dp)
+                    .height(40.dp),
+                shape = RoundedCornerShape(12.dp),
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -580,16 +589,22 @@ private fun PulseShimmerCard() {
                 com.solvelt.app.core.ui.ShimmerPlaceholder(
                     modifier = Modifier
                         .weight(1f)
-                        .height(58.dp),
-                    shape = RoundedCornerShape(12.dp),
+                        .height(54.dp),
+                    shape = RoundedCornerShape(999.dp),
                 )
                 com.solvelt.app.core.ui.ShimmerPlaceholder(
                     modifier = Modifier
                         .weight(1f)
-                        .height(58.dp),
-                    shape = RoundedCornerShape(12.dp),
+                        .height(54.dp),
+                    shape = RoundedCornerShape(999.dp),
                 )
             }
+            com.solvelt.app.core.ui.ShimmerPlaceholder(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp),
+                shape = CircleShape,
+            )
             Text(
                 text = "Fetching balances, PnL, RWA movers & .skr identity…",
                 style = MaterialTheme.typography.bodySmall,
@@ -814,88 +829,152 @@ private fun PortfolioMetricsCard(uiState: PulseUiState) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        Box(modifier = Modifier.fillMaxWidth()) {
+            PulseSoundwaveBackdrop(modifier = Modifier.matchParentSize())
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(
-                    text = "Solana Portfolio (Mainnet)",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${uiState.totalHoldings} assets",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        text = "Solana Portfolio (Mainnet)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val assetWord = if (uiState.totalHoldings == 1) "asset" else "assets"
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    ) {
+                        Text(
+                            text = "${uiState.totalHoldings} $assetWord",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Text(
+                    text = PulseFormatter.maskIfHidden(
+                        value = PulseFormatter.formatUsd(uiState.totalValueUsd),
+                        hidden = uiState.hideBalances,
+                    ),
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PnlMetricTile(
+                        label = "Realized PnL",
+                        amountUsd = if (uiState.pnlAvailable) uiState.realizedPnlUsd else null,
+                        hideBalances = uiState.hideBalances,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PnlMetricTile(
+                        label = "Unrealized PnL",
+                        amountUsd = if (uiState.pnlAvailable) uiState.unrealizedPnlUsd else null,
+                        hideBalances = uiState.hideBalances,
+                        modifier = Modifier.weight(1f),
                     )
                 }
-            }
 
-            Text(
-                text = PulseFormatter.maskIfHidden(
-                    value = PulseFormatter.formatUsd(uiState.totalValueUsd),
-                    hidden = uiState.hideBalances,
-                ),
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Bold,
-            )
+                if (allocationSlices.isNotEmpty()) {
+                    com.solvelt.app.core.ui.PortfolioAllocationBar(slices = allocationSlices)
+                }
 
-            if (allocationSlices.isNotEmpty()) {
-                com.solvelt.app.core.ui.PortfolioAllocationBar(slices = allocationSlices)
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PnlMetricTile(
-                    label = "Realized PnL",
-                    amountUsd = if (uiState.pnlAvailable) uiState.realizedPnlUsd else null,
-                    hideBalances = uiState.hideBalances,
-                    modifier = Modifier.weight(1f),
-                )
-                PnlMetricTile(
-                    label = "Unrealized PnL",
-                    amountUsd = if (uiState.pnlAvailable) uiState.unrealizedPnlUsd else null,
-                    hideBalances = uiState.hideBalances,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (uiState.isEmptyWallet) {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "No Solana Mainnet balances detected for this wallet yet. Top RWA movers and market insights still update live below.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(10.dp),
-                    )
+                if (uiState.isEmptyWallet) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "No Solana Mainnet balances detected for this wallet yet. Top RWA movers and market insights still update live below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun PulseSoundwaveBackdrop(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        val violet = Color(0xFF8B7BFF)
+        val mint = Color(0xFF2CE5B5)
+        val waves = listOf(
+            WaveSpec(color = violet, alpha = 0.06f, strokeDp = 1.1f, yRatio = 0.56f, ampRatio = 0.055f, cycles = 1.6f, phase = 0.4f, center = 0.42f, width = 0.58f),
+            WaveSpec(color = violet, alpha = 0.075f, strokeDp = 1.3f, yRatio = 0.65f, ampRatio = 0.08f, cycles = 2.1f, phase = 1.1f, center = 0.62f, width = 0.48f),
+            WaveSpec(color = violet, alpha = 0.10f, strokeDp = 1.8f, yRatio = 0.74f, ampRatio = 0.11f, cycles = 2.4f, phase = 0.0f, center = 0.52f, width = 0.42f),
+            WaveSpec(color = mint, alpha = 0.09f, strokeDp = 1.6f, yRatio = 0.77f, ampRatio = 0.10f, cycles = 2.3f, phase = 1.8f, center = 0.60f, width = 0.44f),
+            WaveSpec(color = mint, alpha = 0.065f, strokeDp = 1.2f, yRatio = 0.85f, ampRatio = 0.065f, cycles = 1.7f, phase = 2.6f, center = 0.45f, width = 0.52f),
+        )
+        val samples = 48
+        waves.forEach { spec ->
+            val path = Path()
+            for (i in 0..samples) {
+                val t = i.toFloat() / samples
+                val env = 0.25f + 0.75f * exp(-((t - spec.center) / spec.width).let { it * it })
+                val angle = (2.0 * PI * spec.cycles * t + spec.phase).toFloat()
+                val x = t * w
+                val y = h * spec.yRatio - h * spec.ampRatio * env * sin(angle)
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path = path,
+                color = spec.color.copy(alpha = spec.alpha),
+                style = Stroke(
+                    width = spec.strokeDp.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                ),
+            )
+        }
+    }
+}
+
+private data class WaveSpec(
+    val color: Color,
+    val alpha: Float,
+    val strokeDp: Float,
+    val yRatio: Float,
+    val ampRatio: Float,
+    val cycles: Float,
+    val phase: Float,
+    val center: Float,
+    val width: Float,
+)
 
 @Composable
 private fun HoldingsBreakdownCard(
@@ -1182,35 +1261,59 @@ private fun PnlMetricTile(
     hideBalances: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val color = when {
-        hideBalances -> MaterialTheme.colorScheme.onSurfaceVariant
-        amountUsd == null || !amountUsd.isFinite() -> MaterialTheme.colorScheme.onSurfaceVariant
+    val isValid = !hideBalances && amountUsd != null && amountUsd.isFinite()
+    val containerColor = when {
+        !isValid -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+        amountUsd > 0.0 -> MaterialTheme.semantic.successContainer.copy(alpha = 0.58f)
+        amountUsd < 0.0 -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.58f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+    }
+    val borderColor = when {
+        !isValid -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        amountUsd > 0.0 -> MaterialTheme.semantic.success.copy(alpha = 0.25f)
+        amountUsd < 0.0 -> MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    }
+    val valueColor = when {
+        !isValid -> MaterialTheme.colorScheme.onSurfaceVariant
         amountUsd > 0.0 -> MaterialTheme.semantic.success
         amountUsd < 0.0 -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val prefix = when {
+        !isValid -> ""
+        amountUsd > 0.0 -> "▲ "
+        amountUsd < 0.0 -> "▼ "
+        else -> ""
+    }
     Surface(
         modifier = modifier,
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(24.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = PulseFormatter.maskIfHidden(
-                    value = PulseFormatter.formatSignedUsd(amountUsd),
+                    value = "$prefix${PulseFormatter.formatSignedUsd(amountUsd)}",
                     hidden = hideBalances,
                 ),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = color,
+                color = valueColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

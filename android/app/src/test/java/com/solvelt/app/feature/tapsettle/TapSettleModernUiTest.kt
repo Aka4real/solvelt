@@ -7,6 +7,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.network.FiatCurrency
+import com.solvelt.app.core.network.LiquidTokenDto
+import com.solvelt.app.core.solana.SolanaPda
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -76,5 +78,48 @@ class TapSettleModernUiTest {
             assertFalse(matrix.isSet(fx + 1, fy + 1))
             assertTrue(matrix.isSet(fx + 3, fy + 3))
         }
+    }
+
+    @Test
+    fun `buyer balance total falls back to balanceRaw and masks cleanly when hidden`() {
+        val usdcDirect = LiquidTokenDto(
+            mint = ClusterConfig.DEVNET.usdcMint,
+            symbol = "USDC",
+            name = "USD Coin",
+            decimals = 6,
+            balance = "42.50",
+            valueUsd = "42.50",
+        )
+        val solRawFallback = LiquidTokenDto(
+            mint = SolanaPda.SOL_MINT_BASE58,
+            symbol = "SOL",
+            name = "Solana",
+            decimals = 9,
+            balance = "",
+            balanceRaw = "1500000000", // 1.5 SOL
+            priceUsd = "100.0",
+            valueUsd = null,
+        )
+        val tokens = listOf(usdcDirect, solRawFallback)
+
+        assertEquals(1.5, resolveTokenNumericBalance(solRawFallback) ?: 0.0, 1e-6)
+        assertEquals(150.0, resolveTokenUsdValue(solRawFallback) ?: 0.0, 1e-6)
+        assertEquals(192.50, computeBuyerTotalUsdBalance(tokens), 1e-6)
+        assertEquals("$192.50", formatBuyerTotalUsdBalance(tokens, hidden = false))
+        assertEquals(MASKED_BALANCE_TEXT, formatBuyerTotalUsdBalance(tokens, hidden = true))
+
+        assertEquals("42.50 ($42.50)", formatTokenBalanceLine(usdcDirect, hidden = false))
+        assertEquals("1.5 ($150.00)", formatTokenBalanceLine(solRawFallback, hidden = false))
+        assertEquals(MASKED_TOKEN_LINE, formatTokenBalanceLine(usdcDirect, hidden = true))
+        assertEquals(MASKED_TOKEN_LINE, formatTokenBalanceLine(solRawFallback, hidden = true))
+    }
+
+    @Test
+    fun `hasNonDefaultPosTools tracks soundbox, tip, split, and note`() {
+        assertFalse(hasNonDefaultPosTools(TapSettleUiState()))
+        assertTrue(hasNonDefaultPosTools(TapSettleUiState(soundboxEnabled = false)))
+        assertTrue(hasNonDefaultPosTools(TapSettleUiState(tipPercent = 10)))
+        assertTrue(hasNonDefaultPosTools(TapSettleUiState(splitCount = 2)))
+        assertTrue(hasNonDefaultPosTools(TapSettleUiState(itemNote = "Espresso")))
     }
 }

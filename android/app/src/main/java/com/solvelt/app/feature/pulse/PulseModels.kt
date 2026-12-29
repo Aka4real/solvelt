@@ -55,22 +55,33 @@ data class PulseUiState(
         get() = pulse?.pnl?.unrealizedUsd() ?: cachedSnapshot?.unrealizedPnlUsd
 
     val topCryptoMover: TopCryptoMoverDto?
-        get() = pulse?.topCryptoMover ?: cachedSnapshot?.let { snap ->
-            val sym = snap.topCryptoSymbol
-            val mint = snap.topCryptoMint
-            val pct = snap.topCryptoChangePct
-            if (sym != null && mint != null && pct != null) {
-                TopCryptoMoverDto(
-                    mint = mint,
-                    symbol = sym,
-                    name = snap.topCryptoName ?: sym,
-                    change24hPct = pct,
-                    priceUsd = snap.topCryptoPriceUsd?.toString(),
-                    valueUsd = null,
-                )
+        get() {
+            val baseMover = if (pulse != null) {
+                pulse.topCryptoMover
             } else {
-                null
+                cachedSnapshot?.let { snap ->
+                    val sym = snap.topCryptoSymbol
+                    val mint = snap.topCryptoMint
+                    val pct = snap.topCryptoChangePct
+                    if (sym != null && mint != null && pct != null && pct.isFinite()) {
+                        TopCryptoMoverDto(
+                            mint = mint,
+                            symbol = sym,
+                            name = snap.topCryptoName ?: sym,
+                            change24hPct = pct,
+                            priceUsd = snap.topCryptoPriceUsd?.toString(),
+                            valueUsd = null,
+                        )
+                    } else {
+                        null
+                    }
+                }
             }
+            return PulseFormatter.resolveTopCryptoMover(
+                existingMover = baseMover,
+                holdings = pulse?.holdings.orEmpty(),
+                devnetTokens = devnetTokens,
+            )
         }
 
     val topRwaMover: TopRwaMoverDto?

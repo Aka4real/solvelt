@@ -17,10 +17,12 @@ import com.solvelt.app.core.solana.TransferTx
 import com.solvelt.app.core.wallet.SolVeltWalletManager
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.feature.account.AccountController
+import com.solvelt.app.feature.account.AccountPreferences
 import com.solvelt.app.feature.account.AccountRole
 import com.solvelt.app.feature.account.AccountUiState
 import com.solvelt.app.feature.account.AuthEntryMode
 import com.solvelt.app.feature.account.MerchantDraft
+import com.solvelt.app.feature.account.MerchantTier
 import com.solvelt.app.feature.account.UserDraft
 import com.solvelt.app.feature.lensrug.LensRugController
 import com.solvelt.app.feature.lensrug.LensRugHistoryItem
@@ -37,6 +39,11 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
@@ -98,11 +105,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedTab = MutableStateFlow(SolVeltTab.TapSettle)
     val selectedTab: StateFlow<SolVeltTab> = _selectedTab.asStateFlow()
 
+    private val _settingsExpandedSection = MutableStateFlow<String?>(null)
+    val settingsExpandedSection: StateFlow<String?> = _settingsExpandedSection.asStateFlow()
+
     private val _testTx = MutableStateFlow<TestTxState>(TestTxState.Idle)
     val testTx: StateFlow<TestTxState> = _testTx.asStateFlow()
 
     private val _shouldShowLaunchOverlay = MutableStateFlow(true)
     val shouldShowLaunchOverlay: StateFlow<Boolean> = _shouldShowLaunchOverlay.asStateFlow()
+
+    init {
+        // Reload TapSettle buyer tokens whenever the active spend wallet changes (including same-cluster switches).
+        wallet.state
+            .map { state -> (state as? WalletUiState.Connected)?.pubkey }
+            .distinctUntilChanged()
+            .drop(1)
+            .onEach { pubkey ->
+                if (pubkey != null) {
+                    tapSettle.loadBuyerLiquidTokens(cluster.value, pubkey)
+                }
+            }
+            .launchIn(viewModelScope)
+    }
 
     override fun onCleared() {
         tapSettle.shutdown()
@@ -116,6 +140,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: SolVeltTab) {
         _selectedTab.value = tab
+    }
+
+    fun openSettingsSection(sectionKey: String) {
+        _settingsExpandedSection.value = sectionKey
+        _selectedTab.value = SolVeltTab.Settings
+    }
+
+    fun consumeSettingsExpandedSection() {
+        _settingsExpandedSection.value = null
     }
 
     fun connect(host: ComponentActivity) {
@@ -181,6 +214,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedTab.value = SolVeltTab.TapSettle
     }
     fun clearAccountMessages() = account.clearMessages()
+    fun startMerchantCreation(tier: MerchantTier) = account.startMerchantCreation(tier)
+    fun addManualWallet(
+        cluster: ClusterConfig,
+        address: String,
+        label: String,
+        setActive: Boolean = true,
+    ) = account.addManualWallet(cluster, address, label, setActive)
+    fun connectAndAddWallet(
+        host: ComponentActivity,
+        cluster: ClusterConfig,
+        label: String = "",
+    ) = account.connectAndAddWallet(host, cluster, label)
+    fun selectSpendWallet(walletId: String) = account.selectSpendWallet(walletId)
+    fun removeSavedWallet(walletId: String) = account.removeSavedWallet(walletId)
+    fun loadActiveSessions() = account.loadActiveSessions()
+    fun revokeOtherSessions() = account.revokeOtherSessions()
+    fun updateAccountPreferences(transform: (AccountPreferences) -> AccountPreferences) {
+        val prev = account.state.value.preferences
+        val next = transform(prev)
+        account.updatePreferences(transform)
+
+        if (prev.defaultCurrency != next.defaultCurrency && tapSettle.state.value.invoice == null) {
+            tapSettle.selectCurrency(next.defaultCurrency)
+        }
+        if (prev.soundboxEnabled != next.soundboxEnabled &&
+            tapSettle.state.value.soundboxEnabled != next.soundboxEnabled
+        ) {
+            tapSettle.toggleSoundbox()
+        }
+        if (prev.hideBalancesByDefault != next.hideBalancesByDefault &&
+            pulse.state.value.hideBalances != next.hideBalancesByDefault
+        ) {
+            pulse.toggleHideBalances()
+        }
+        if (prev.autoWatchPayments != next.autoWatchPayments &&
+            !next.autoWatchPayments &&
+            tapSettle.state.value.merchantAutoWatchActive
+        ) {
+            tapSettle.toggleMerchantAutoWatch()
+        }
+    }
 
     // TapSettle
     fun selectTapSettleMode(mode: TapSettleMode) =
@@ -226,7 +300,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun retryTapSettleVerify() = tapSettle.retryVerify(cluster.value)
     fun resetTapSettleInvoice() = tapSettle.resetInvoice()
     fun dismissTapSettleError() = tapSettle.dismissError()
-    fun toggleTapSettleSoundbox() = tapSettle.toggleSoundbox()
+    fun toggleTapSettleSoundbox() {
+        tapSettle.toggleSoundbox()
+        val enabled = tapSettle.state.value.soundboxEnabled
+        if (account.state.value.preferences.soundboxEnabled != enabled) {
+            account.updatePreferences { it.copy(soundboxEnabled = enabled) }
+        }
+    }
+    fun toggleTapSettleHideBuyerBalances() {
+        tapSettle.toggleHideBuyerBalances()
+        val hidden = tapSettle.state.value.hideBuyerBalances
+        if (pulse.state.value.hideBalances != hidden) {
+            pulse.toggleHideBalances()
+        }
+        if (account.state.value.preferences.hideBalancesByDefault != hidden) {
+            account.updatePreferences { it.copy(hideBalancesByDefault = hidden) }
+        }
+    }
     fun testTapSettleSoundbox() = tapSettle.testSoundbox()
     fun selectPosInputMode(mode: com.solvelt.app.feature.tapsettle.PosInputMode) =
         tapSettle.selectPosInputMode(mode)
@@ -295,7 +385,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshPulse() = pulse.refresh()
     fun syncPulseWidget() = pulse.syncWidgetNow()
     fun dismissPulseError() = pulse.dismissError()
-    fun togglePulseHideBalances() = pulse.toggleHideBalances()
+    fun togglePulseHideBalances() {
+        pulse.toggleHideBalances()
+        val hidden = pulse.state.value.hideBalances
+        if (account.state.value.preferences.hideBalancesByDefault != hidden) {
+            account.updatePreferences { it.copy(hideBalancesByDefault = hidden) }
+        }
+    }
     fun quickChargePos() {
         _selectedTab.value = SolVeltTab.TapSettle
         tapSettle.selectMode(TapSettleMode.MERCHANT, cluster.value, connectedPubkey())

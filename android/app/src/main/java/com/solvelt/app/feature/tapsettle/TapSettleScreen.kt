@@ -8,11 +8,16 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import com.solvelt.app.core.cluster.ClusterConfig
 import com.solvelt.app.core.network.FiatCurrency
 import com.solvelt.app.core.network.FiatRatesData
@@ -20,8 +25,11 @@ import com.solvelt.app.core.network.LiquidTokenDto
 import com.solvelt.app.core.solana.SolanaPda
 import com.solvelt.app.core.wallet.WalletUiState
 import com.solvelt.app.feature.account.MerchantProfile
+import com.solvelt.app.feature.account.MerchantTier
+import com.solvelt.app.ui.theme.SolVeltSpacing
 import com.solvelt.app.ui.theme.SolVeltTheme
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TapSettleScreen(
     uiState: TapSettleUiState,
@@ -78,7 +86,16 @@ fun TapSettleScreen(
     onSwitchToMainnet: () -> Unit = {},
     onSwitchClusterAndLoadPendingUri: () -> Unit = {},
     onToggleMerchantAutoWatch: () -> Unit = {},
+    onSelectSpendWallet: (walletId: String) -> Unit = {},
+    onStartMerchantCreation: (MerchantTier) -> Unit = {},
+    onToggleHideBuyerBalances: () -> Unit = {},
 ) {
+    val motion = MaterialTheme.motionScheme
+    var dismissedMerchantSetupCard by remember(uiState.isMerchantAccount, uiState.merchantProfile.hasBusinessDetails) {
+        mutableStateOf(false)
+    }
+    var showTierPickerSheet by remember { mutableStateOf(false) }
+
     if (uiState.showQrScanner) {
         QrScannerSheet(
             manualUriInput = uiState.manualUriInput,
@@ -88,15 +105,24 @@ fun TapSettleScreen(
         )
     }
 
+    if (showTierPickerSheet) {
+        MerchantTierPickerSheet(
+            onSelectTier = onStartMerchantCreation,
+            onDismiss = { showTierPickerSheet = false },
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
     ) {
-        TapSettleModeSwitcher(
-            activeMode = uiState.activeMode,
-            enabled = !uiState.isBusy,
-            onSelectMode = onSelectMode,
-        )
+        if (uiState.isMerchantAccount) {
+            TapSettleModeSwitcher(
+                activeMode = uiState.activeMode,
+                enabled = !uiState.isBusy,
+                onSelectMode = onSelectMode,
+            )
+        }
 
         uiState.errorMessage?.let { msg ->
             val target = uiState.pendingClusterTarget
@@ -110,86 +136,123 @@ fun TapSettleScreen(
 
         AnimatedContent(
             targetState = uiState.activeMode,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = {
+                fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())
+            },
             label = "tapSettleModeContent",
         ) { mode ->
             when (mode) {
                 TapSettleMode.MERCHANT -> {
-                    MerchantModeContent(
-                        uiState = uiState,
-                        cluster = cluster,
-                        wallet = wallet,
-                        onRefreshRates = onRefreshRates,
-                        onSelectCurrency = onSelectCurrency,
-                        onKeypadPress = onKeypadPress,
-                        onSelectPreset = onSelectPreset,
-                        onSelectMerchantMode = onSelectMerchantMode,
-                        onCustomMerchantChange = onCustomMerchantChange,
-                        onSelectTipPercent = onSelectTipPercent,
-                        onSelectSplitCount = onSelectSplitCount,
-                        onItemNoteChange = onItemNoteChange,
-                        onCreateInvoice = onCreateInvoice,
-                        onSimulateTapCheckout = onSimulateTapCheckout,
-                        onExternalSigChange = onExternalSigChange,
-                        onVerifyExternalSig = onVerifyExternalSig,
-                        onRetryVerify = onRetryVerify,
-                        onResetInvoice = onResetInvoice,
-                        onClearReceiptHistory = onClearReceiptHistory,
-                        onOpenMerchantSettings = onOpenMerchantSettings,
-                        onToggleSoundbox = onToggleSoundbox,
-                        onTestSoundbox = onTestSoundbox,
-                        onSelectPosInputMode = onSelectPosInputMode,
-                        onIncrementCartItem = onIncrementCartItem,
-                        onDecrementCartItem = onDecrementCartItem,
-                        onClearCart = onClearCart,
-                        onAddCatalogItem = onAddCatalogItem,
-                        onUpdateCatalogItem = onUpdateCatalogItem,
-                        onDeleteCatalogItem = onDeleteCatalogItem,
-                        onResetCatalogDefaults = onResetCatalogDefaults,
-                        onOpenTreasurySweep = onOpenTreasurySweep,
-                        onDismissTreasurySweep = onDismissTreasurySweep,
-                        onSelectSweepAsset = onSelectSweepAsset,
-                        onSelectSweepPercent = onSelectSweepPercent,
-                        onSweepAmountChange = onSweepAmountChange,
-                        onRefreshSweepQuote = onRefreshSweepQuote,
-                        onExecuteMainnetSweep = onExecuteMainnetSweep,
-                        onExecuteDevnetVaultSweep = onExecuteDevnetVaultSweep,
-                        onSwitchToMainnet = onSwitchToMainnet,
-                        onToggleMerchantAutoWatch = onToggleMerchantAutoWatch,
-                    )
+                    if (!uiState.isMerchantAccount) {
+                        MerchantAccountGateCard(
+                            onStartMerchantCreation = onStartMerchantCreation,
+                            onBackToPayCheckout = { onSelectMode(TapSettleMode.BUYER) },
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
+                        ) {
+                            if (!uiState.merchantProfile.hasBusinessDetails &&
+                                !dismissedMerchantSetupCard &&
+                                uiState.invoice == null
+                            ) {
+                                MerchantSetupOnboardingCard(
+                                    onStartMerchantCreation = onStartMerchantCreation,
+                                    onDismiss = { dismissedMerchantSetupCard = true },
+                                )
+                            }
+                            MerchantModeContent(
+                                uiState = uiState,
+                                cluster = cluster,
+                                wallet = wallet,
+                                onRefreshRates = onRefreshRates,
+                                onSelectCurrency = onSelectCurrency,
+                                onKeypadPress = onKeypadPress,
+                                onSelectPreset = onSelectPreset,
+                                onSelectMerchantMode = onSelectMerchantMode,
+                                onCustomMerchantChange = onCustomMerchantChange,
+                                onSelectTipPercent = onSelectTipPercent,
+                                onSelectSplitCount = onSelectSplitCount,
+                                onItemNoteChange = onItemNoteChange,
+                                onCreateInvoice = onCreateInvoice,
+                                onSimulateTapCheckout = onSimulateTapCheckout,
+                                onExternalSigChange = onExternalSigChange,
+                                onVerifyExternalSig = onVerifyExternalSig,
+                                onRetryVerify = onRetryVerify,
+                                onResetInvoice = onResetInvoice,
+                                onClearReceiptHistory = onClearReceiptHistory,
+                                onOpenMerchantSettings = onOpenMerchantSettings,
+                                onToggleSoundbox = onToggleSoundbox,
+                                onTestSoundbox = onTestSoundbox,
+                                onSelectPosInputMode = onSelectPosInputMode,
+                                onIncrementCartItem = onIncrementCartItem,
+                                onDecrementCartItem = onDecrementCartItem,
+                                onClearCart = onClearCart,
+                                onAddCatalogItem = onAddCatalogItem,
+                                onUpdateCatalogItem = onUpdateCatalogItem,
+                                onDeleteCatalogItem = onDeleteCatalogItem,
+                                onResetCatalogDefaults = onResetCatalogDefaults,
+                                onOpenTreasurySweep = onOpenTreasurySweep,
+                                onDismissTreasurySweep = onDismissTreasurySweep,
+                                onSelectSweepAsset = onSelectSweepAsset,
+                                onSelectSweepPercent = onSelectSweepPercent,
+                                onSweepAmountChange = onSweepAmountChange,
+                                onRefreshSweepQuote = onRefreshSweepQuote,
+                                onExecuteMainnetSweep = onExecuteMainnetSweep,
+                                onExecuteDevnetVaultSweep = onExecuteDevnetVaultSweep,
+                                onSwitchToMainnet = onSwitchToMainnet,
+                                onToggleMerchantAutoWatch = onToggleMerchantAutoWatch,
+                            )
+                        }
+                    }
                 }
                 TapSettleMode.BUYER -> {
-                    BuyerModeContent(
-                        uiState = uiState,
-                        cluster = cluster,
-                        wallet = wallet,
-                        onConnect = onConnect,
-                        onOpenQrScanner = onOpenQrScanner,
-                        onManualUriChange = onManualUriChange,
-                        onIngestUri = onIngestUri,
-                        onRefreshBuyerTokens = onRefreshBuyerTokens,
-                        onSelectBuyerToken = onSelectBuyerToken,
-                        onVerifyTokenInLensRug = onVerifyTokenInLensRug,
-                        onSwitchToDemoMerchant = onSwitchToDemoMerchant,
-                        onRequestQuote = onRequestQuote,
-                        onPayInvoice = onPayInvoice,
-                        onRetryVerify = onRetryVerify,
-                        onResetInvoice = onResetInvoice,
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(SolVeltSpacing.lg),
+                    ) {
+                        BuyerModeContent(
+                            uiState = uiState,
+                            cluster = cluster,
+                            wallet = wallet,
+                            onConnect = onConnect,
+                            onSelectSpendWallet = onSelectSpendWallet,
+                            onToggleHideBuyerBalances = onToggleHideBuyerBalances,
+                            onOpenQrScanner = onOpenQrScanner,
+                            onManualUriChange = onManualUriChange,
+                            onIngestUri = onIngestUri,
+                            onRefreshBuyerTokens = onRefreshBuyerTokens,
+                            onSelectBuyerToken = onSelectBuyerToken,
+                            onVerifyTokenInLensRug = onVerifyTokenInLensRug,
+                            onSwitchToDemoMerchant = onSwitchToDemoMerchant,
+                            onRequestQuote = onRequestQuote,
+                            onPayInvoice = onPayInvoice,
+                            onRetryVerify = onRetryVerify,
+                            onResetInvoice = onResetInvoice,
+                        )
+                        if (!uiState.isMerchantAccount && uiState.invoice == null) {
+                            MerchantUpsellFooterCard(
+                                onOpenTierPicker = { showTierPickerSheet = true },
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-@Preview(showBackground = true, name = "TapSettle Merchant Light")
-@Preview(showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES, name = "TapSettle Merchant Dark")
+@Preview(showBackground = true, name = "TapSettle Collect POS Light")
+@Preview(showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES, name = "TapSettle Collect POS Dark")
 @Composable
 private fun TapSettleMerchantPreview() {
     SolVeltTheme(dynamicColor = false) {
         Surface {
             TapSettleScreen(
                 uiState = TapSettleUiState(
+                    activeMode = TapSettleMode.MERCHANT,
+                    isMerchantAccount = true,
                     currency = FiatCurrency.NGN,
                     amountInput = "25000",
                     merchantProfile = MerchantProfile(
@@ -242,7 +305,68 @@ private fun TapSettleMerchantPreview() {
     }
 }
 
-@Preview(showBackground = true, name = "TapSettle Buyer Checkout")
+@Preview(showBackground = true, name = "TapSettle Personal Pay Launchpad")
+@Composable
+private fun TapSettlePersonalPayLaunchpadPreview() {
+    SolVeltTheme(dynamicColor = false) {
+        Surface {
+            TapSettleScreen(
+                uiState = TapSettleUiState(
+                    activeMode = TapSettleMode.BUYER,
+                    isMerchantAccount = false,
+                    nfcAvailable = true,
+                    buyerTokens = listOf(
+                        LiquidTokenDto(
+                            mint = ClusterConfig.DEVNET.usdcMint,
+                            symbol = "USDC",
+                            name = "Devnet USDC",
+                            decimals = 6,
+                            balance = "42.50",
+                            valueUsd = "42.50",
+                        ),
+                        LiquidTokenDto(
+                            mint = SolanaPda.SOL_MINT_BASE58,
+                            symbol = "SOL",
+                            name = "Solana",
+                            decimals = 9,
+                            balance = "1.80",
+                            valueUsd = "104.20",
+                        ),
+                    ),
+                ),
+                cluster = ClusterConfig.DEVNET,
+                wallet = WalletUiState.Connected("7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU", "tok"),
+                onConnect = {},
+                onSelectMode = {},
+                onRefreshRates = {},
+                onSelectCurrency = {},
+                onKeypadPress = {},
+                onSelectPreset = {},
+                onSelectMerchantMode = {},
+                onCustomMerchantChange = {},
+                onCreateInvoice = {},
+                onSimulateTapCheckout = {},
+                onOpenQrScanner = {},
+                onDismissQrScanner = {},
+                onManualUriChange = {},
+                onIngestUri = {},
+                onRefreshBuyerTokens = {},
+                onSelectBuyerToken = {},
+                onVerifyTokenInLensRug = { _, _ -> },
+                onSwitchToDemoMerchant = {},
+                onRequestQuote = {},
+                onPayInvoice = {},
+                onExternalSigChange = {},
+                onVerifyExternalSig = {},
+                onRetryVerify = {},
+                onResetInvoice = {},
+                onDismissError = {},
+            )
+        }
+    }
+}
+
+@Preview(showBackground = true, name = "TapSettle Pay Checkout Active")
 @Composable
 private fun TapSettleBuyerCheckoutPreview() {
     SolVeltTheme(dynamicColor = false) {
